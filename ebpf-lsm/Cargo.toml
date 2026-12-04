@@ -1,0 +1,22 @@
+# Bộ nạp eBPF LSM tham chiếu. Tách khỏi crate chính để bản build lõi không
+# phụ thuộc aya (kéo nhiều crate) và không gắn code nạp kernel chưa verify
+# đầu-cuối ở môi trường này. Build riêng khi cần.
+[package]
+name = "khien-ebpf-lsm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "khien-ebpf-lsm"
+path = "loader.rs"
+
+[dependencies]
+aya = "0.13"
+anyhow = "1"
+libc = "0.2"
+
+# Workspace riêng: tách hẳn khỏi crate khien chính để `cargo build` ở khien/
+# không kéo aya, và cargo không nhầm hai package vào chung một cây.
+[workspace]
+

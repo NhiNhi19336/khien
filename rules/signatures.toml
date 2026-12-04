@@ -1,0 +1,37 @@
+# Luật quét file.
+#
+# Mẫu byte ghi bằng hex, không ghi chữ thường. Lý do: luật được nhúng vào
+# file chạy của khien; nếu ghi chữ thường thì khien sẽ tự phát hiện chính nó.
+# Đây cũng là lý do các antivirus thật lưu chữ ký ở dạng mã hóa.
+
+[heuristics]
+# ELF có entropy trên ngưỡng này (tối đa 8 bit/byte) bị coi là đã nén/mã hóa.
+packed_elf_entropy = 7.2
+# File lớn hơn sẽ bị bỏ qua.
+max_file_bytes = 67108864
+
+[[hash]]
+name = "eicar-test-file"
+sha256 = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+severity = "low"
+
+[[signature]]
+name = "eicar-test-string"
+severity = "low"
+# Chuỗi kiểm thử chuẩn EICAR.
+hex = ["45 49 43 41 52 2d 53 54 41 4e 44 41 52 44 2d 41 4e 54 49 56 49 52 55 53 2d 54 45 53 54 2d 46 49 4c 45"]
+
+[[signature]]
+name = "reverse-shell-bash-devtcp"
+severity = "high"
+attack = "T1059.004"
+# Shell tương tác nối ra ngoài qua /dev/tcp. Cần khớp cả hai mẫu.
+hex = ["62 61 73 68 20 2d 69", "2f 64 65 76 2f 74 63 70 2f"]
+min_matches = 2
+
+[[signature]]
+name = "cryptominer-stratum"
+severity = "medium"
+attack = "T1496"
+# Giao thức stratum của pool đào coin.
+hex = ["73 74 72 61 74 75 6d 2b 74 63 70 3a 2f 2f"]

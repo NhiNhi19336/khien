@@ -1,0 +1,32 @@
+# Dịch vụ systemd cho tường thành khien — lớp "tự phục hồi" ở cấp tiến trình.
+#
+# Restart=always: bị kill thì khởi động lại. WantedBy=multi-user.target: chạy
+# từ lúc máy khởi động. Các dòng hardening giới hạn chính khien, để nếu nó bị
+# lợi dụng cũng không làm được nhiều.
+#
+# Cài: cp target/release/khien /usr/local/bin/; cp khien.service /etc/systemd/system/
+#      systemctl enable --now khien
+[Unit]
+Description=Khien - khien chong ma doc theo hanh vi
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/khien guard
+Restart=always
+RestartSec=2
+# Cần quyền để đọc /proc của tiến trình khác và canh file qua fanotify.
+AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL
+# Hardening: khien không cần những thứ này.
+NoNewPrivileges=yes
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/var/log
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallFilter=@system-service
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

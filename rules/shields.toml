@@ -1,0 +1,92 @@
+# Khiên hành vi.
+#
+# Mỗi khiên mô tả một hành vi khai thác, không phải một mẫu mã độc. Nhờ vậy
+# khiên vẫn chặn được biến thể mới và che lỗ hổng trong lúc chưa có bản vá.
+#
+# Các điều kiện ghi trong một khiên phải cùng đúng thì khiên mới kích hoạt:
+#   parent_comm        tên tiến trình cha (tối đa 15 ký tự, như trong /proc)
+#   exe_name           tên file chạy
+#   exe_prefix         đường dẫn file chạy bắt đầu bằng
+#   exclude_exe_prefix trừ các đường dẫn này (danh sách cho phép)
+#   exe_deleted        file chạy đã bị xóa khỏi đĩa
+#   cmdline_contains   dòng lệnh chứa một trong các chuỗi
+# action = "alert" chỉ báo, "kill" diệt tiến trình.
+
+[[shield]]
+name = "web-server-spawns-shell"
+description = "Tiến trình web sinh shell: dấu hiệu RCE hoặc web shell"
+attack = "T1505.003"
+severity = "critical"
+action = "kill"
+parent_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["sh", "bash", "dash", "zsh", "ash", "busybox"]
+
+[[shield]]
+name = "memfd-exec"
+description = "Chạy mã từ vùng nhớ memfd, không có file trên đĩa"
+attack = "T1620"
+severity = "high"
+action = "kill"
+exe_prefix = ["/memfd:"]
+exclude_exe_prefix = ["/memfd:runc_cloned"]
+
+[[shield]]
+name = "reverse-shell-cmdline"
+description = "Dòng lệnh mở kết nối shell qua /dev/tcp"
+attack = "T1059.004"
+severity = "high"
+action = "kill"
+cmdline_contains = ["/dev/tcp/", "/dev/udp/"]
+
+[[shield]]
+name = "exec-from-temp"
+description = "Chạy file thực thi nằm trong thư mục tạm"
+attack = "T1105"
+severity = "medium"
+action = "alert"
+exe_prefix = ["/tmp/", "/var/tmp/", "/dev/shm/"]
+
+[[shield]]
+name = "deleted-binary-running"
+description = "Tiến trình chạy từ file đã bị xóa. Cũng gặp sau khi nâng cấp gói, nên chỉ báo."
+attack = "T1070.004"
+severity = "medium"
+action = "alert"
+exe_deleted = true
+exclude_exe_prefix = ["/memfd:"]
+
+[[shield]]
+name = "web-server-downloads"
+description = "Web server gọi công cụ tải file: tải payload trong lúc khai thác RCE"
+attack = "T1105"
+severity = "high"
+action = "kill"
+parent_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["curl", "wget", "fetch", "tftp"]
+
+[[shield]]
+name = "web-server-interpreter"
+description = "Web server sinh trình thông dịch rời: thường là web shell bước hai"
+attack = "T1059"
+severity = "high"
+action = "kill"
+# Không có php-fpm ở đây vì nó vốn là php, sẽ báo nhầm.
+parent_comm = ["nginx", "apache2", "httpd", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["python", "python3", "perl", "ruby", "node", "lua"]
+
+[[shield]]
+name = "tunneling-tool-from-web"
+description = "Web server sinh công cụ tạo đường hầm/kết nối ngược"
+attack = "T1572"
+severity = "high"
+action = "kill"
+parent_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["nc", "ncat", "socat", "netcat"]
+
+[[shield]]
+name = "kernel-module-load"
+description = "Nạp module kernel. Hợp lệ lúc khởi động, nên chỉ báo; trừ init/systemd."
+attack = "T1547.006"
+severity = "medium"
+action = "alert"
+exe_name = ["insmod", "modprobe", "kmod"]
