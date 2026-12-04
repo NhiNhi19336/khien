@@ -192,8 +192,8 @@ bước chặn end-to-end chưa kiểm chứng được ở đây — chi tiết
 
 ## Về dự án
 
-Dự án do Nhi khởi xướng và dẫn dắt: ý tưởng gốc ("thay vì vá chưa xong thì tạo
+Dự án do Chill khởi xướng và dẫn dắt: ý tưởng gốc ("thay vì vá chưa xong thì tạo
 khiên"), hướng nghiên cứu, các lằn ranh đạo đức (tước vũ khí chứ không trưng
 dụng), và từng bước đẩy phạm vi — từ khiên hành vi, đánh lừa, tới hộp cát và
 eBPF. Phần hiện thực mã nguồn do Claude (Claude Code) viết dưới sự điều hướng
-đó. Mọi quyết định "làm gì, không làm gì" là của Nhi.
+đó. Mọi quyết định "làm gì, không làm gì" là của Chill.
