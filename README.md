@@ -4,6 +4,22 @@ Khiên chống mã độc trên Linux, viết bằng Rust. Thay vì chờ vá t�
 khien chặn *hành vi khai thác* — che lỗ trong lúc chưa có bản vá. Kèm một lab
 mô phỏng tấn công vô hại để chấm điểm chính nó.
 
+## Nó là gì, không là gì
+
+**Là:** một dự án nghiên cứu phòng thủ viết bằng Rust, chạy được và tự chấm
+điểm được. Mọi lớp đều kiểm chứng trên môi trường thật ở đây — chữ ký,
+heuristic, khiên hành vi, cách ly hoàn tác, detonation, honeytoken, honeypot,
+cổng exec bằng fanotify. Nó giải thích được từng quyết định: bắt gì, vì luật nào.
+
+**Không là:** phần mềm diệt virus dùng cho production. Mới chỉ thử với mẫu mô
+phỏng vô hại do chính dự án viết, chưa đọ với mã độc thật, chưa qua kiểm thử độc
+lập. Kỹ thuật nào chưa có luật thì không thấy. eBPF LSM mới dừng ở mức tham
+chiếu, chưa chặn end-to-end được trên máy phát triển này (lý do: kernel lockdown,
+xem `ebpf-lsm/README.md`).
+
+**Lằn ranh:** chỉ tước vũ khí — diệt, cách ly, vô hiệu, đánh lừa trên sân nhà.
+Không trưng dụng: không chiếm mã độc, không tự lan, không phản công. Cố ý giữ vậy.
+
 ## Triết lý
 
 Khien là khiên, không phải vũ khí. Nó đứng yên một chỗ và chỉ chặn cái chạy
