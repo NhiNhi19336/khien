@@ -11,6 +11,7 @@ use crate::fan::{self, Fanotify, FAN_OPEN_EXEC_PERM};
 use crate::proc::ProcInfo;
 use crate::rules::{Action, ShieldRule};
 use anyhow::Result;
+use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +19,7 @@ use std::sync::Arc;
 
 /// Dựng ProcInfo cho tiến trình đang gọi execve. Khác với proc::read: file
 /// *sắp chạy* là `exe_about_to_run` (từ fd sự kiện), không phải exe hiện tại.
-fn exec_context(pid: i32, exe_about_to_run: Option<String>) -> ProcInfo {
+fn exec_context(pid: i32, exe_about_to_run: Option<String>, fd: i32) -> ProcInfo {
     let base = crate::proc::read(pid);
     let parent_comm = base.as_ref().map(|b| b.parent_comm.clone()).unwrap_or_default();
     let cmdline = base.as_ref().map(|b| b.cmdline.clone()).unwrap_or_default();
@@ -30,10 +31,45 @@ fn exec_context(pid: i32, exe_about_to_run: Option<String>) -> ProcInfo {
         comm: String::new(),
         exe: exe_about_to_run,
         exe_deleted: false,
+        exe_setid: fd_setid(fd),
         cmdline,
         parent_comm,
         ancestors,
     }
+}
+
+fn fd_setid(fd: i32) -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_mode & 0o6000 != 0 }
+}
+
+#[derive(Serialize)]
+struct Decision<'a> {
+    verdict: &'a str,
+    rule: &'a str,
+    process: &'a ProcInfo,
+}
+
+/// In một quyết định có luật khớp: CHẶN / SẼ CHẶN (luật kill), BÁO (luật alert).
+pub fn print_decision(p: &ProcInfo, rule: &ShieldRule, dry_run: bool, json: bool) {
+    let tag = match (rule.action, dry_run) {
+        (Action::Kill, false) => "CHẶN",
+        (Action::Kill, true) => "SẼ CHẶN",
+        _ => "BÁO",
+    };
+    if json {
+        if let Ok(s) = serde_json::to_string(&Decision { verdict: tag, rule: &rule.name, process: p }) {
+            println!("{s}");
+        }
+        return;
+    }
+    println!(
+        "[{tag}] exec {} (parent={}) {} {}",
+        p.exe.as_deref().unwrap_or("?"),
+        p.parent_comm,
+        if tag == "BÁO" { "khớp" } else { "vi phạm" },
+        rule.name
+    );
 }
 
 /// Khớp khiên kill nào cũng là lý do từ chối exec.
@@ -70,7 +106,11 @@ pub fn run(
     mut on_decision: impl FnMut(&ProcInfo, Option<&ShieldRule>),
 ) -> Result<()> {
     let fa = Fanotify::init(true)?;
-    fa.mark(libc::FAN_MARK_MOUNT, FAN_OPEN_EXEC_PERM, mount_point)?;
+    // Dấu theo cả hệ tập tin, không theo một mount: systemd (ProtectSystem,
+    // PrivateTmp) chạy khien trong không gian mount riêng, và dấu trên mount
+    // của riêng khien thì không thấy exec của tiến trình ngoài đó. Dấu hệ tập
+    // tin bắt mọi exec trên hệ tập tin ấy, qua bất kỳ mount hay bind mount nào.
+    fa.mark(libc::FAN_MARK_FILESYSTEM, FAN_OPEN_EXEC_PERM, mount_point)?;
     let self_pid = std::process::id() as i32;
     while !stats.stop.load(Ordering::Relaxed) {
         // Poll có thời hạn để còn kiểm tra cờ dừng, thay vì chặn cứng ở read.
@@ -83,7 +123,7 @@ pub fn run(
             let decision_deny = if ev.pid == self_pid {
                 None // không tự chặn mình
             } else {
-                let p = exec_context(ev.pid, exe.clone());
+                let p = exec_context(ev.pid, exe.clone(), ev.fd);
                 let rule = matching(&rules, &p);
                 on_decision(&p, rule);
                 rule.filter(|r| r.action == Action::Kill).map(|r| r.name.clone())
@@ -125,7 +165,7 @@ mod tests {
     use crate::rules;
 
     fn proc(parent: &str, exe: &str) -> ProcInfo {
-        ProcInfo { pid: 9, ppid: 1, comm: String::new(), exe: Some(exe.into()), exe_deleted: false, cmdline: String::new(), parent_comm: parent.into(), ancestors: vec![parent.into()] }
+        ProcInfo { pid: 9, ppid: 1, comm: String::new(), exe: Some(exe.into()), exe_deleted: false, exe_setid: false, cmdline: String::new(), parent_comm: parent.into(), ancestors: vec![parent.into()] }
     }
 
     #[test]

@@ -45,7 +45,8 @@ fn body(kind: &str, c: &str) -> String {
     }
 }
 
-fn file_name(kind: &str) -> &'static str {
+/// Tên file mồi theo loại.
+pub fn file_name(kind: &str) -> &'static str {
     match kind {
         "aws" => "credentials",
         "env" => ".env.prod",

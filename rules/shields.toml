@@ -114,3 +114,12 @@ attack = "T1547.006"
 severity = "medium"
 action = "alert"
 exe_name = ["insmod", "modprobe", "kmod"]
+
+[[shield]]
+name = "setid-outside-system"
+description = "Chạy file setuid/setgid nằm ngoài thư mục hệ thống. File setuid hợp lệ do gói cài và nằm trong /usr; file setuid tự tạo là cách giữ quyền root quen thuộc."
+attack = "T1548.001"
+severity = "high"
+action = "alert"
+exe_setid = true
+exclude_exe_prefix = ["/usr/bin/", "/usr/sbin/", "/usr/lib/", "/usr/libexec/", "/bin/", "/sbin/", "/snap/", "/opt/"]

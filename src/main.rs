@@ -108,10 +108,19 @@ enum Cmd {
     },
     /// Tường thành: chạy nhiều khiên cùng lúc, tự phục hồi khi lỗi.
     Guard {
-        #[arg(long, default_value_t = 200)]
-        interval_ms: u64,
+        /// File cấu hình (vd /etc/khien/khien.toml). Không có thì chạy shield
+        /// và tripwire với giá trị mặc định.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        interval_ms: Option<u64>,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Chuẩn bị máy theo cấu hình: đặt mồi, tạo thư mục trạng thái, kiểm tra.
+    Setup {
+        #[arg(long, default_value = "/etc/khien/khien.toml")]
+        config: PathBuf,
     },
     /// Liệt kê luật đang nạp.
     Rules,
@@ -339,18 +348,7 @@ fn main() -> Result<()> {
             );
             execgate::run(&mount, rules, dry_run, &stats, |p, rule| {
                 if let Some(rule) = rule {
-                    let tag = match (rule.action, dry_run) {
-                        (rules::Action::Kill, false) => "CHẶN",
-                        (rules::Action::Kill, true) => "SẼ CHẶN",
-                        _ => "BÁO",
-                    };
-                    println!(
-                        "[{tag}] exec {} (parent={}) {} {}",
-                        p.exe.as_deref().unwrap_or("?"),
-                        p.parent_comm,
-                        if tag == "BÁO" { "khớp" } else { "vi phạm" },
-                        rule.name
-                    );
+                    execgate::print_decision(p, rule, dry_run, false);
                 }
             })?;
         }
@@ -374,9 +372,24 @@ fn main() -> Result<()> {
             tripwire::watch(&list, &stop, |c| tripwire::print_change(&c, json))?;
         }
 
-        Cmd::Guard { interval_ms, dry_run } => {
+        Cmd::Guard { config, interval_ms, dry_run } => {
             let r = rules::load_shields(shield_path)?;
-            guard::run(r, tripwire::default_paths(), Duration::from_millis(interval_ms), dry_run);
+            let mut cfg = match config {
+                Some(p) => khien::config::Config::load(&p)?,
+                None => khien::config::Config::default(),
+            };
+            cfg.dry_run |= dry_run;
+            if let Some(ms) = interval_ms {
+                cfg.shield.interval_ms = ms;
+            }
+            guard::run(cfg, r);
+        }
+
+        Cmd::Setup { config } => {
+            let cfg = khien::config::Config::load(&config)?;
+            for line in khien::config::setup(&cfg)? {
+                println!("{line}");
+            }
         }
 
         Cmd::Rules => {

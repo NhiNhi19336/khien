@@ -12,11 +12,9 @@
 //! Mật mã lấy nguyên từ RustCrypto/dalek; ở đây chỉ ghép lại. ml-kem và ml-dsa
 //! tự ghi trong README là chưa được kiểm toán độc lập.
 
-use crate::fan::{self, Fanotify};
-use crate::{honeytoken, proc};
+use crate::{honeytoken, secretguard};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -553,14 +551,7 @@ pub fn read_pass(pass_file: Option<&Path>) -> Result<Option<Secret>> {
 // ---------------------------------------------------------------------------
 // Canh kho
 
-#[derive(Debug, Clone, Serialize)]
-pub struct Access {
-    pub path: PathBuf,
-    /// "mồi" hoặc "khóa"
-    pub target: &'static str,
-    pub denied: bool,
-    pub process: Option<proc::ProcInfo>,
-}
+pub use crate::secretguard::{print_access, Access};
 
 pub struct GuardConfig {
     /// Chương trình được mở khóa (đường dẫn exe). Luôn gồm chính khien.
@@ -570,178 +561,33 @@ pub struct GuardConfig {
     pub kill_on_decoy: bool,
 }
 
-/// Phân loại một đường dẫn trong kho.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
-    Decoy,
-    Guarded,
-    Free,
+/// Bản kê, thư mục khóa (chỉ file .sec) và mồi của kho, dưới dạng đặc tả
+/// cho lớp canh bí mật chung.
+fn guard_spec(v: &Vault, cfg: &GuardConfig) -> Result<secretguard::Spec> {
+    let dir = v.dir.canonicalize()?;
+    let m = v.manifest()?;
+    Ok(secretguard::Spec {
+        groups: vec![secretguard::Group {
+            label: "khóa".into(),
+            paths: vec![dir.join(MANIFEST), dir.join(KEYS)],
+            dir_ext: Some("sec".into()),
+            allow: cfg.allow.clone(),
+        }],
+        decoys: m.decoy.iter().map(|d| dir.join(&d.file)).collect(),
+        dry_run: cfg.dry_run,
+        kill_on_decoy: cfg.kill_on_decoy,
+    })
 }
 
-struct Layout {
-    decoys: HashSet<PathBuf>,
-    keys_dir: PathBuf,
-    manifest: PathBuf,
-}
-
-impl Layout {
-    fn kind(&self, p: &Path) -> Kind {
-        if self.decoys.contains(p) {
-            Kind::Decoy
-        } else if p == self.manifest
-            || (p.parent() == Some(self.keys_dir.as_path()) && p.extension().is_some_and(|e| e == "sec"))
-        {
-            Kind::Guarded
-        } else {
-            Kind::Free
-        }
-    }
-}
-
-/// Biến môi trường nạp mã lạ vào tiến trình. Chương trình được phép mà chạy
-/// với chúng thì coi như không được phép: kẻ tấn công dùng chúng để chạy mã
-/// của mình bên trong một exe hợp lệ.
-const LOADER_ENV: &[&[u8]] = &[b"LD_PRELOAD=", b"LD_LIBRARY_PATH=", b"LD_AUDIT="];
-
-fn has_loader_env(pid: i32) -> bool {
-    match fs::read(format!("/proc/{pid}/environ")) {
-        Ok(env) => env.split(|&b| b == 0).any(|kv| LOADER_ENV.iter().any(|p| kv.starts_with(p))),
-        // Không đọc được thì không tin.
-        Err(_) => true,
-    }
-}
-
-type InodeKey = (u64, u64);
-
-fn inode_of_fd(fd: i32) -> Option<InodeKey> {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev, st.st_ino))
-}
-
-fn inode_of(p: &Path) -> Option<InodeKey> {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
-}
-
-/// Đánh dấu inode từng file được canh. Dấu trên inode đi theo file dù nó bị
-/// đổi tên, dời chỗ hay có thêm hardlink — canh theo thư mục thì lọt cả ba
-/// (đã thử: đọc qua hardlink ở /tmp không sinh sự kiện trên thư mục kho).
-fn mark_inodes(fa: &Fanotify, layout: &Layout) -> std::collections::HashMap<InodeKey, Kind> {
-    let mut map = std::collections::HashMap::new();
-    let mut files: Vec<PathBuf> = layout.decoys.iter().cloned().collect();
-    files.push(layout.manifest.clone());
-    if let Ok(rd) = fs::read_dir(&layout.keys_dir) {
-        files.extend(rd.filter_map(|e| Some(e.ok()?.path())));
-    }
-    for f in files {
-        let kind = layout.kind(&f);
-        if kind == Kind::Free {
-            continue;
-        }
-        if let (Some(ino), Ok(())) = (inode_of(&f), fa.mark(libc::FAN_MARK_ADD, libc::FAN_OPEN_PERM, &f)) {
-            map.insert(ino, kind);
-        }
-    }
-    map
-}
-
-/// Canh kho tới khi `stop` bật. FAN_OPEN_PERM giữ tiến trình đang mở file
-/// lại cho tới khi khien trả lời, nên luôn biết đủ danh tính và chặn được
-/// ngay thao tác đọc.
+/// Canh kho tới khi `stop` bật: chỉ khien và chương trình trong `allow` mở
+/// được khóa; mồi thì không ai được mở.
 pub fn guard(
     v: &Vault,
     cfg: &GuardConfig,
     stop: &std::sync::atomic::AtomicBool,
-    mut on_access: impl FnMut(&Access),
+    on_access: impl FnMut(&Access),
 ) -> Result<()> {
-    use std::sync::atomic::Ordering;
-    let dir = v.dir.canonicalize()?;
-    let m = v.manifest()?;
-    let layout = Layout {
-        decoys: m.decoy.iter().map(|d| dir.join(&d.file)).collect(),
-        keys_dir: dir.join(KEYS),
-        manifest: dir.join(MANIFEST),
-    };
-    let mut allow: HashSet<PathBuf> = cfg.allow.iter().filter_map(|p| p.canonicalize().ok()).collect();
-    if let Ok(me) = std::env::current_exe().and_then(|p| p.canonicalize()) {
-        allow.insert(me);
-    }
-    let fa = Fanotify::init(true)?;
-    // Dấu thư mục: bắt file mới tạo sau khi guard chạy (khóa mới).
-    let mask = libc::FAN_OPEN_PERM | libc::FAN_EVENT_ON_CHILD;
-    fa.mark(libc::FAN_MARK_ADD, mask, &dir)?;
-    fa.mark(libc::FAN_MARK_ADD, mask, &layout.keys_dir)?;
-    // Dấu inode: bắt mọi đường vòng qua tên khác.
-    let mut inodes = mark_inodes(&fa, &layout);
-    let self_pid = std::process::id() as i32;
-    while !stop.load(Ordering::Relaxed) {
-        if !fa.wait(200)? {
-            continue;
-        }
-        for ev in fa.read()? {
-            let path = ev.path().unwrap_or_default();
-            // Phân loại theo inode trước, đường dẫn sau (khóa mới chưa có
-            // trong bảng inode thì nhận qua đường dẫn, rồi đánh dấu thêm).
-            let by_path = layout.kind(&path);
-            let kind = match inode_of_fd(ev.fd).and_then(|i| inodes.remove(&i).map(|k| (i, k))) {
-                Some((i, k)) => {
-                    inodes.insert(i, k);
-                    k
-                }
-                None => {
-                    if by_path == Kind::Guarded {
-                        inodes = mark_inodes(&fa, &layout);
-                    }
-                    by_path
-                }
-            };
-            let mut process = None;
-            let deny = if ev.pid == self_pid || kind == Kind::Free {
-                false
-            } else {
-                process = proc::read(ev.pid);
-                match kind {
-                    Kind::Decoy => true,
-                    _ => {
-                        let exe = process.as_ref().and_then(|p| p.exe.as_ref()).map(PathBuf::from);
-                        !exe.is_some_and(|e| allow.contains(&e)) || has_loader_env(ev.pid)
-                    }
-                }
-            };
-            // Trả lời trước, rồi mới báo: tiến trình đang bị giữ lại.
-            let _ = fa.respond(&ev, !deny || cfg.dry_run);
-            fan::close_event(&ev);
-            if deny {
-                if kind == Kind::Decoy && cfg.kill_on_decoy && !cfg.dry_run {
-                    unsafe { libc::kill(ev.pid, libc::SIGKILL) };
-                }
-                on_access(&Access {
-                    path,
-                    target: if kind == Kind::Decoy { "mồi" } else { "khóa" },
-                    denied: !cfg.dry_run,
-                    process,
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn print_access(a: &Access, json: bool) {
-    if json {
-        if let Ok(s) = serde_json::to_string(a) {
-            println!("{s}");
-        }
-        return;
-    }
-    let who = a
-        .process
-        .as_ref()
-        .map(|p| format!("pid={} exe={} parent={} cmd={:?}", p.pid, p.exe.as_deref().unwrap_or("?"), p.parent_comm, p.cmdline))
-        .unwrap_or_else(|| "?".into());
-    let verdict = if a.denied { "CHẶN" } else { "SẼ CHẶN" };
-    let what = if a.target == "mồi" { "đọc mồi" } else { "đọc khóa" };
-    println!("[{verdict}] {what} {} bởi {who}", a.path.display());
+    secretguard::guard(&guard_spec(v, cfg)?, stop, on_access)
 }
 
 #[cfg(test)]
@@ -856,15 +702,14 @@ mod tests {
     }
 
     #[test]
-    fn layout_classification() {
-        let l = Layout {
-            decoys: [PathBuf::from("/v/credentials")].into(),
-            keys_dir: "/v/keys".into(),
-            manifest: "/v/vault.toml".into(),
-        };
-        assert_eq!(l.kind(Path::new("/v/credentials")), Kind::Decoy);
-        assert_eq!(l.kind(Path::new("/v/keys/a.sec")), Kind::Guarded);
-        assert_eq!(l.kind(Path::new("/v/vault.toml")), Kind::Guarded);
-        assert_eq!(l.kind(Path::new("/v/keys/a.pub")), Kind::Free);
+    fn guard_spec_covers_keys_and_decoys() {
+        let d = tmpdir("spec");
+        let v = Vault::init(&d).unwrap();
+        let s = guard_spec(&v, &GuardConfig { allow: vec![], dry_run: true, kill_on_decoy: false }).unwrap();
+        let dir = d.canonicalize().unwrap();
+        assert_eq!(s.groups[0].paths, vec![dir.join(MANIFEST), dir.join(KEYS)]);
+        assert_eq!(s.groups[0].dir_ext.as_deref(), Some("sec"));
+        assert_eq!(s.decoys.len(), honeytoken::KINDS.len());
+        let _ = fs::remove_dir_all(&d);
     }
 }

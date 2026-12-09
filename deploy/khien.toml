@@ -1,0 +1,58 @@
+# Cấu hình khien cho một máy. Chép vào /etc/khien/khien.toml rồi sửa
+# "nguoidung" thành tên tài khoản của bạn. Lý do từng lựa chọn: docs/thiet-ke.md.
+
+# Tuần đầu: chỉ báo, không chặn. Đọc log, thêm ngoại lệ nếu cần, rồi đổi
+# thành false.
+dry_run = true
+json = true
+state_dir = "/var/lib/khien"
+
+# Quét /proc theo chu kỳ: bắt memfd, reverse shell, chương trình chạy từ file
+# đã xóa. Rẻ, nên luôn bật.
+[shield]
+enabled = true
+interval_ms = 200
+
+# Xét mọi lần exec trên các mount này, chặn trước khi chương trình chạy.
+# Thêm "/home" nếu /home là phân vùng riêng.
+[execgate]
+mounts = ["/"]
+
+# Canh file bám trụ: danh sách hệ thống có sẵn, cộng file khởi động trong
+# thư mục nhà của các tài khoản dưới đây.
+[tripwire]
+enabled = true
+users = ["root", "nguoidung"]
+extra = []
+
+# Bí mật có sẵn: chỉ chương trình trong allow mở được. ssh-agent giữ khóa
+# trong RAM nên các chương trình khác dùng khóa qua agent, không cần đọc file.
+[secrets]
+kill_on_decoy = false
+
+[[secrets.protect]]
+name = "ssh"
+paths = ["/home/nguoidung/.ssh/id_ed25519"]
+allow = ["/usr/bin/ssh", "/usr/bin/ssh-add", "/usr/bin/ssh-agent", "/usr/bin/ssh-keygen"]
+
+# Mồi: đặt ở chỗ kẻ trộm hay lục, với tên mà phần mềm hợp lệ không tự đọc.
+# ssh không tự thử id_rsa_backup; không có AWS CLI thì ~/.aws/credentials
+# cũng không ai đọc. Đang dùng AWS thật thì bỏ mồi aws đi.
+[[secrets.decoy]]
+dir = "/home/nguoidung/.ssh"
+kind = "ssh"
+
+[[secrets.decoy]]
+dir = "/home/nguoidung/.aws"
+kind = "aws"
+
+[[secrets.decoy]]
+dir = "/root"
+kind = "env"
+
+# Học thói quen exec của dịch vụ. Bật sau khi đã chạy
+#   khien baseline learn / --secs 604800 --out /var/lib/khien/baseline.json
+# trong một tuần máy chạy bình thường. Chỉ xét dịch vụ có hành vi ổn định.
+# [baseline]
+# model = "/var/lib/khien/baseline.json"
+# only = ["nginx"]

@@ -101,7 +101,11 @@ type Exec = (String, String, i32);
 /// Nghe mọi exec trên mount tới khi `stop` bật hoặc hết `secs`.
 fn listen(mount: &Path, secs: Option<u64>, stop: &AtomicBool, mut on_exec: impl FnMut(Exec)) -> Result<()> {
     let fa = Fanotify::init(true)?;
-    fa.mark(libc::FAN_MARK_MOUNT, FAN_OPEN_EXEC_PERM, mount)?;
+    // Dấu theo cả hệ tập tin, không theo một mount: systemd (ProtectSystem,
+    // PrivateTmp) chạy khien trong không gian mount riêng, và dấu trên mount
+    // của riêng khien thì không thấy exec của tiến trình ngoài đó. Dấu hệ tập
+    // tin bắt mọi exec trên hệ tập tin ấy, qua bất kỳ mount hay bind mount nào.
+    fa.mark(libc::FAN_MARK_FILESYSTEM, FAN_OPEN_EXEC_PERM, mount)?;
     let me = std::process::id() as i32;
     let start = Instant::now();
     while !stop.load(Ordering::Relaxed) && secs.is_none_or(|s| start.elapsed().as_secs() < s) {

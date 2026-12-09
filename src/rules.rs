@@ -154,6 +154,9 @@ pub struct ShieldRule {
     pub ancestor_comm: Vec<String>,
     #[serde(default)]
     pub exe_deleted: Option<bool>,
+    /// File chạy có bit setuid/setgid.
+    #[serde(default)]
+    pub exe_setid: Option<bool>,
     #[serde(default)]
     pub cmdline_contains: Vec<String>,
 }
@@ -165,6 +168,7 @@ impl ShieldRule {
             || !self.exe_name.is_empty()
             || !self.exe_prefix.is_empty()
             || self.exe_deleted.is_some()
+            || self.exe_setid.is_some()
             || !self.cmdline_contains.is_empty()
     }
 
@@ -196,6 +200,9 @@ impl ShieldRule {
             if p.exe.is_none() || p.exe_deleted != want {
                 return false;
             }
+        }
+        if self.exe_setid.is_some_and(|want| p.exe_setid != want) {
+            return false;
         }
         if !self.cmdline_contains.is_empty()
             && !self.cmdline_contains.iter().any(|s| p.cmdline.contains(s.as_str()))
@@ -266,6 +273,7 @@ mod tests {
             comm: String::new(),
             exe: Some(exe.into()),
             exe_deleted: deleted,
+            exe_setid: false,
             cmdline: cmd.into(),
             parent_comm: parent.into(),
             ancestors: vec![parent.into(), "bash".into()],

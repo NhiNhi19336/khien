@@ -25,6 +25,29 @@ Lớp học thói quen chỉ là đếm tần suất, không phải học máy h
 **Lằn ranh:** chỉ tước vũ khí — diệt, cách ly, vô hiệu, đánh lừa trên sân nhà.
 Không trưng dụng: không chiếm mã độc, không tự lan, không phản công. Cố ý giữ vậy.
 
+## Dùng ngay: canh khóa SSH trên một máy Linux
+
+Đây là phần nhỏ nhất dùng được thật. Chỉ `ssh`, `ssh-add`, `ssh-agent`,
+`ssh-keygen` mở được file khóa; mọi chương trình khác — kể cả `cat`, `cp` của
+root, hay `ssh-keygen` bị tiêm `LD_PRELOAD` — bị chặn ngay lúc mở, kèm pid và
+dòng lệnh của kẻ đọc. Có thêm mồi (khóa giả) ở chỗ kẻ trộm hay lục.
+
+```
+cargo build --release
+sudo install -m 0755 target/release/khien /usr/local/bin/khien
+sudo install -d -m 0700 /etc/khien
+sudo install -m 0600 deploy/khien.toml /etc/khien/   # sửa "nguoidung" thành tên mình
+sudo khien setup --config /etc/khien/khien.toml       # đặt mồi, kiểm tra đường dẫn
+sudo khien guard --config /etc/khien/khien.toml       # hoặc cài khien.service
+```
+
+Mẫu cấu hình để `dry_run = true` (chỉ báo). Chạy vài ngày, xem không có gì
+hợp lệ bị báo, rồi đổi thành `false` để chặn thật.
+
+Giới hạn: chương trình được phép vẫn *dùng* được khóa (đó là mục đích), và
+root thì tắt được khien. Khóa bảo mật phần cứng (FIDO2, `ssh-keygen -t
+ed25519-sk`) vẫn tốt hơn: không có file khóa nào để lấy cắp.
+
 ## Triết lý
 
 Khien là khiên, không phải vũ khí. Nó đứng yên một chỗ và chỉ chặn cái chạy
@@ -59,7 +82,7 @@ bắt nhầm tiến trình lành còn nguy hơn không có khiên.
 Chạy chung mọi lớp bằng một tiến trình giám sát, tự phục hồi khi lỗi:
 
 ```
-khien guard              # shield polling + canh file trọng yếu
+khien guard --config /etc/khien/khien.toml   # mọi lớp bật trong cấu hình
 ```
 
 Kèm `khien.service` (systemd, `Restart=always`) cho độ bền ở cấp tiến trình.
@@ -182,6 +205,8 @@ khien vault guard <kho> [--allow EXE] [--kill-on-decoy]  # canh kho
 khien baseline learn / --secs 3600 --out m.json    # học thói quen exec
 khien baseline watch / --model m.json [--strict]   # báo cặp cha->con lạ
 khien simulate [--lab <thư-mục>] [kỹ-thuật...]    # sinh mẫu tấn công
+khien setup --config <file>                        # chuẩn bị máy theo cấu hình
+khien guard --config <file>                        # chạy mọi lớp theo cấu hình
 khien rules                                        # liệt kê luật đang nạp
 ```
 

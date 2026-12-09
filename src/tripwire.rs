@@ -39,7 +39,55 @@ pub const CRITICAL: &[&str] = &[
     "/etc/systemd/system/",       // dịch vụ bám trụ (T1543.002)
     "/etc/profile.d/",            // chạy khi đăng nhập (T1546.004)
     "/root/.ssh/authorized_keys", // cửa hậu SSH (T1098.004)
+    "/etc/ld.so.conf",            // đường dẫn thư viện (T1574.006)
+    "/etc/group",                 // thêm vào nhóm sudo/admin (T1098)
+    "/etc/gshadow",
+    "/etc/rc.local",              // script lúc khởi động (T1037.004)
+    "/etc/init.d/",               // script khởi động kiểu cũ (T1037)
+    "/etc/update-motd.d/",        // chạy khi có người đăng nhập (T1037)
+    "/etc/pam.d/",                // cửa hậu xác thực (T1556.003)
+    "/etc/ssh/sshd_config",       // nới cấu hình SSH (T1098)
+    "/etc/environment",           // biến môi trường toàn hệ thống
+    "/etc/profile",               // chạy khi đăng nhập (T1546.004)
+    "/etc/bash.bashrc",           // chạy khi mở shell (T1546.004)
+    "/etc/xdg/autostart/",        // chạy khi vào desktop (T1547.013)
+    "/etc/udev/rules.d/",         // chạy khi cắm thiết bị (T1546.017)
+    "/etc/modules",               // nạp module lúc khởi động (T1547.006)
+    "/etc/modules-load.d/",
+    "/etc/systemd/user/",         // dịch vụ người dùng (T1543.002)
+    "/usr/lib/systemd/system/",   // dịch vụ hệ thống; cập nhật gói cũng đổi
+    "/usr/lib/systemd/user/",
+    "/var/spool/cron/atjobs/",    // hẹn giờ bằng at (T1053.002)
 ];
+
+/// File khởi động trong thư mục nhà của một tài khoản: sửa chúng là cách
+/// bám trụ phổ biến nhất khi không có root.
+pub const USER_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".ssh/authorized_keys",
+    ".ssh/rc",
+    ".config/autostart/",
+    ".config/systemd/user/",
+];
+
+pub fn user_paths(home: &Path) -> Vec<PathBuf> {
+    USER_FILES
+        .iter()
+        .map(|f| {
+            let mut p = home.join(f.trim_end_matches('/')).into_os_string();
+            if f.ends_with('/') {
+                p.push("/");
+            }
+            PathBuf::from(p)
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Change {
@@ -270,6 +318,15 @@ mod tests {
     #[test]
     fn defaults_nonempty() {
         assert!(!default_paths().is_empty());
+    }
+
+    #[test]
+    fn user_paths_keep_dir_marker() {
+        let v = user_paths(Path::new("/home/a"));
+        assert!(v.contains(&PathBuf::from("/home/a/.bashrc")));
+        let auto = v.iter().find(|p| p.to_string_lossy().contains("autostart")).unwrap();
+        assert!(auto.as_os_str().as_encoded_bytes().ends_with(b"/"));
+        assert_eq!(target_of(auto).name, None, "thư mục phải canh cả thư mục");
     }
 
     #[test]

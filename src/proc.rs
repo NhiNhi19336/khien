@@ -11,6 +11,8 @@ pub struct ProcInfo {
     /// Đường dẫn file chạy, đã bỏ hậu tố " (deleted)".
     pub exe: Option<String>,
     pub exe_deleted: bool,
+    /// File chạy có bit setuid/setgid.
+    pub exe_setid: bool,
     pub cmdline: String,
     pub parent_comm: String,
     /// comm của các đời cha, gần nhất trước (cha, ông, ...), tối đa ANCESTOR_DEPTH.
@@ -80,7 +82,13 @@ pub fn read(pid: i32) -> Option<ProcInfo> {
         .unwrap_or_default();
     let ancestors = ancestors(ppid);
     let parent_comm = ancestors.first().cloned().unwrap_or_default();
-    Some(ProcInfo { pid, ppid, comm, exe, exe_deleted, cmdline, parent_comm, ancestors })
+    let exe_setid = fs::metadata(format!("/proc/{pid}/exe")).is_ok_and(|m| is_setid(&m));
+    Some(ProcInfo { pid, ppid, comm, exe, exe_deleted, exe_setid, cmdline, parent_comm, ancestors })
+}
+
+pub fn is_setid(m: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    m.permissions().mode() & 0o6000 != 0
 }
 
 /// comm của `pid` và các đời cha của nó, dừng ở init hoặc khi tiến trình mất.

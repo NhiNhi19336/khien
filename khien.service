@@ -1,31 +1,39 @@
-# Dịch vụ systemd cho tường thành khien — lớp "tự phục hồi" ở cấp tiến trình.
+# Dịch vụ systemd cho khien trên một máy. Cấu hình: /etc/khien/khien.toml
+# (mẫu: deploy/khien.toml). Thiết kế và lý do: docs/thiet-ke.md.
 #
-# Restart=always: bị kill thì khởi động lại. WantedBy=multi-user.target: chạy
-# từ lúc máy khởi động. Các dòng hardening giới hạn chính khien, để nếu nó bị
-# lợi dụng cũng không làm được nhiều.
+# Cài:
+#   install -m 0755 target/release/khien /usr/local/bin/khien
+#   install -d -m 0700 /etc/khien && install -m 0600 deploy/khien.toml /etc/khien/
+#   khien setup --config /etc/khien/khien.toml
+#   install -m 0644 khien.service /etc/systemd/system/ && systemctl enable --now khien
+# Xem sự kiện: journalctl -u khien -f
 #
-# Cài: cp target/release/khien /usr/local/bin/; cp khien.service /etc/systemd/system/
-#      systemctl enable --now khien
+# Chưa chạy thử dưới systemd thật trong môi trường phát triển (không có
+# systemd); các dòng hardening dưới đây cần kiểm lại trên máy thật.
 [Unit]
 Description=Khien - khien chong ma doc theo hanh vi
-After=network.target
+After=local-fs.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/khien guard
+ExecStart=/usr/local/bin/khien guard --config /etc/khien/khien.toml
+# Bị kill thì khởi động lại; lần sau sẽ báo "lần chạy trước kết thúc bất thường".
 Restart=always
-RestartSec=2
-# Cần quyền để đọc /proc của tiến trình khác và canh file qua fanotify.
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL
-# Hardening: khien không cần những thứ này.
+RestartSec=1
+# Không cho systemd tự gỡ khi hết bộ nhớ: khien là thứ cuối cùng nên chết.
+OOMScoreAdjust=-900
+# fanotify, đọc /proc tiến trình khác, diệt tiến trình, đổi chủ mồi.
+AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
-ProtectHome=read-only
+# Không gian mount riêng: an toàn vì cổng exec dấu theo hệ tập tin, không
+# theo mount (dấu theo mount sẽ không thấy exec ngoài không gian này).
 ProtectSystem=strict
-ReadWritePaths=/var/log
+ProtectHome=read-only
 PrivateTmp=yes
+ReadWritePaths=/var/lib/khien
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
-SystemCallFilter=@system-service
+SystemCallFilter=@system-service fanotify_init fanotify_mark name_to_handle_at open_by_handle_at
 MemoryMax=256M
 
 [Install]
