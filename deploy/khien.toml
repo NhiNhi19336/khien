@@ -50,6 +50,23 @@ kind = "aws"
 dir = "/root"
 kind = "env"
 
+# Mồi mang đúng tên mà công cụ trộm hay tìm (find / -name id_rsa, .git-credentials,
+# .env...), đặt trong một thư mục phần mềm thật không bao giờ đọc. Không đặt
+# id_rsa trong ~/.ssh: ssh tự thử file đó khi kết nối.
+[[secrets.decoy]]
+dir = "/home/nguoidung/backup-cu"
+kind = "ssh"
+name = "id_rsa"
+
+[[secrets.decoy]]
+dir = "/home/nguoidung/backup-cu"
+kind = "git"
+
+[[secrets.decoy]]
+dir = "/home/nguoidung/backup-cu"
+kind = "env"
+name = ".env"
+
 # Học thói quen exec của dịch vụ. Bật sau khi đã chạy
 #   khien baseline learn / --secs 604800 --out /var/lib/khien/baseline.json
 # trong một tuần máy chạy bình thường. Chỉ xét dịch vụ có hành vi ổn định.

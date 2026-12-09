@@ -41,6 +41,7 @@ fn body(kind: &str, c: &str) -> String {
         ),
         "env" => format!("DB_HOST=10.0.0.9\nDB_USER=admin\nDB_PASS={c}\nSTRIPE_KEY=sk_live_{c}\n"),
         "ssh" => format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{c}\n(khong phai khoa that)\n-----END OPENSSH PRIVATE KEY-----\n"),
+        "git" => format!("https://deploy:{c}@github.com\n"),
         _ => format!("# {c}\n"),
     }
 }
@@ -51,17 +52,23 @@ pub fn file_name(kind: &str) -> &'static str {
         "aws" => "credentials",
         "env" => ".env.prod",
         "ssh" => "id_rsa_backup",
+        "git" => ".git-credentials",
         _ => "secret.txt",
     }
 }
 
-pub const KINDS: &[&str] = &["aws", "env", "ssh"];
+pub const KINDS: &[&str] = &["aws", "env", "ssh", "git"];
 
 /// Tạo một mồi trong thư mục, không ghi bản kê. Ai giữ bản kê thì tự lo
 /// giấu nó (vd vault cất trong vault.toml, file cũng được canh).
 pub fn make_decoy(dir: &Path, kind: &str) -> Result<Decoy> {
+    make_decoy_named(dir, kind, file_name(kind))
+}
+
+/// Như make_decoy nhưng tự chọn tên file (vd đặt đúng tên công cụ trộm hay tìm).
+pub fn make_decoy_named(dir: &Path, kind: &str, name: &str) -> Result<Decoy> {
     let c = canary();
-    let path = dir.join(file_name(kind));
+    let path = dir.join(name);
     fs::write(&path, body(kind, &c))?;
     // Quyền như bí mật thật, để trông đáng tin.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -192,13 +199,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("khien-honey-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let decoys = plant(&dir, KINDS).unwrap();
-        assert_eq!(decoys.len(), 3);
+        assert_eq!(decoys.len(), KINDS.len());
         for d in &decoys {
             let content = fs::read_to_string(&d.path).unwrap();
             assert!(content.contains(&d.canary), "mồi phải chứa canary");
         }
         let reloaded = load_manifest(&dir).unwrap();
-        assert_eq!(reloaded.len(), 3);
+        assert_eq!(reloaded.len(), KINDS.len());
         assert_eq!(reloaded[0].canary, decoys[0].canary);
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -95,13 +95,20 @@ pub struct ProtectCfg {
 #[serde(deny_unknown_fields)]
 pub struct DecoyCfg {
     pub dir: PathBuf,
-    /// aws | env | ssh
+    /// aws | env | ssh | git: quyết định nội dung mồi.
     pub kind: String,
+    /// Tên file; mặc định theo loại.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl DecoyCfg {
+    pub fn file(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| honeytoken::file_name(&self.kind))
+    }
+
     pub fn path(&self) -> PathBuf {
-        self.dir.join(honeytoken::file_name(&self.kind))
+        self.dir.join(self.file())
     }
 }
 
@@ -204,7 +211,7 @@ pub fn setup(c: &Config) -> Result<Vec<String>> {
         }
         let created = !d.dir.exists();
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&d.dir)?;
-        honeytoken::make_decoy(&d.dir, &d.kind)?;
+        honeytoken::make_decoy_named(&d.dir, &d.kind, d.file())?;
         // Mồi phải thuộc chủ thư mục nhà: file của root đặt trong nhà người
         // dùng thì kẻ đã chiếm tài khoản đó mở ra chỉ gặp "permission
         // denied" (kernel từ chối trước cả khi khien được hỏi), và trông lạ.

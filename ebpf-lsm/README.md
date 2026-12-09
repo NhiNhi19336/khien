@@ -1,54 +1,55 @@
-# eBPF LSM backend (tham chiếu)
+# eBPF LSM cho khien
 
-Chương trình eBPF LSM chặn exec ngay tại kernel, ở hook `bprm_check_security`.
-Đây là hướng production cho cổng chặn exec của khien: so với `fanotify execgate`,
-nó **bắt được cả exec từ memfd** (fileless), chỗ fanotify thua, vì quyết định
-dựa trên tiến trình gọi chứ không dựa trên file nằm trên mount.
+Chương trình eBPF gắn vào bốn hook LSM của kernel:
 
-## Cách hoạt động
+- `bprm_check_security`: chặn exec khi tiến trình gọi có comm bị cấm (web
+  server giả `fakeweb` trong lab). Quyết định theo người gọi nên bắt được cả
+  exec từ memfd, chỗ `khien execgate` (fanotify) không bắt được.
+- `task_kill`, `ptrace_access_check`, `bpf`: tự bảo vệ. Tiến trình trong map
+  `protected` (bộ nạp, và pid truyền bằng `--protect`, vd khien guard) không
+  nhận được tín hiệu, không bị đọc bộ nhớ hay `/proc/<pid>/environ`, và không
+  tiến trình nào khác gọi được `bpf()` để gỡ chương trình — kể cả root.
 
-`exec_lsm.bpf.c` hook `lsm/bprm_check_security`, lấy comm của tiến trình đang
-gọi `execve` bằng `bpf_get_current_comm`, và trả `-EPERM` nếu comm nằm trong
-danh sách cấm (ví dụ `fakeweb` — web server giả trong lab). Vì web server bị
-khai thác fork ra con rồi mới `execve` shell, tại thời điểm `bprm_check` comm
-vẫn là tên tiến trình cha kế thừa, nên khớp được mà không cần deref struct
-kernel (không cần vmlinux.h).
+Ngoại lệ có chủ ý: pid 1 (systemd) vẫn gửi tín hiệu được, để máy còn tắt
+được và `systemctl stop khien` còn dùng được; khien ghi lại lần dừng đó.
 
-Bộ nạp `loader.rs` dùng `aya` (thuần Rust, không cần libbpf) để nạp chương
-trình C đã biên dịch và gắn hook, kèm tự kiểm.
-
-## Build & chạy
+## Build và kiểm
 
 ```
-./build.sh
-sudo ./target/release/khien-ebpf-lsm   # chạy trong thư mục này
+./build.sh                    # clang -target bpf, rồi bộ nạp Rust (aya)
+sudo ./target/release/khien-ebpf-lsm exec_lsm.bpf.o [--hold] [--protect PID]
+./vm-test.sh                  # kiểm đầu-cuối trong máy ảo QEMU
 ```
 
-Yêu cầu kernel: `CONFIG_BPF_LSM=y`, có `bpf` trong danh sách LSM đang bật
-(`cat /sys/kernel/security/lsm`), BTF tại `/sys/kernel/btf/vmlinux`.
+Cần kernel có `CONFIG_BPF_LSM=y`, `bpf` trong danh sách LSM (tham số khởi
+động `lsm=...,bpf`), BTF ở `/sys/kernel/btf/vmlinux`, và không bật lockdown.
 
-## Trạng thái kiểm thử — đọc kỹ
+## Đã kiểm tới đâu
 
-Đã verify tới đâu, trên môi trường phát triển (microVM Firecracker):
+Trong máy ảo QEMU (kernel Ubuntu 24.04 6.8, `lsm=...,bpf`, lockdown tắt),
+`vm-test.sh` cho kết quả:
 
-- Kernel có `CONFIG_BPF_LSM=y`, `bpf` nằm trong danh sách LSM đang bật, BTF có.
-- `clang -target bpf` biên dịch chương trình ra ELF có BTF hợp lệ.
-- `aya` parse được object và dựng được chương trình.
+```
+ĐẠT  exec thường: được
+ĐẠT  exec khi comm=fakeweb: bị từ chối (errno 1)
+ĐẠT  con gửi tín hiệu cho khien: bị từ chối (errno 1)
+ĐẠT  con đọc /proc/khien/environ: bị từ chối (errno 13)
+ĐẠT  con gọi bpf(): bị từ chối (errno 1)
+ĐẠT  đối chứng: con gửi tín hiệu cho tiến trình thường: được
+== root trong shell: kill -9 94
+sh: can't kill pid 94: Operation not permitted
+ĐẠT  khien vẫn sống
+```
 
-Chưa verify được ở đây, và lý do:
+Trên microVM phát triển thì không nạp được: kernel ở đó ép lockdown
+`integrity`, chặn mọi chương trình BPF loại LSM (BPF_PROG_LOAD trả EPERM).
+Đó là lý do phải dựng máy ảo riêng.
 
-- `BPF_PROG_LOAD` cho chương trình LSM trả **EPERM** (log verifier rỗng), vì
-  kernel đang ở **lockdown chế độ `integrity`, ép cứng từ cấu hình kernel**
-  (`/sys/kernel/security/lockdown` = `[integrity]`). Lockdown integrity chặn
-  nạp mọi chương trình BPF đọc được bộ nhớ kernel — gồm LSM và tracing. Không
-  tắt được lúc chạy; phải khởi động một kernel không bật lockdown.
-- Chương trình `socket_filter` tối thiểu thì nạp được, xác nhận bpf() hoạt
-  động và chỉ các loại đọc-bộ-nhớ-kernel bị lockdown chặn.
+## Giới hạn
 
-Nói ngắn: **chương trình này sẽ nạp và chặn trên host không bật lockdown; ở
-microVM hiện tại thì không, do lockdown.** Bước chặn end-to-end chưa chạy được
-ở đây, nên đừng coi là đã kiểm chứng trên môi trường này.
-
-Lớp đã kiểm chứng chạy thật cho "chặn trước khi chạy" là `khien execgate`
-(fanotify) — và chính vì nó không nạp code vào kernel nên lockdown không đụng
-tới. Trong môi trường siết chặt, đó lại là lớp bền hơn.
+- Root vẫn còn đường: sửa tham số khởi động hay đổi kernel rồi khởi động
+  lại, nạp module kernel (nên đặt `kernel.modules_disabled=1` sau khi khởi
+  động), hoặc nhờ systemd (pid 1) dừng khien — đường này để lại dấu.
+- Luật chặn exec ở đây mới là ví dụ theo comm. Bộ luật đầy đủ vẫn nằm ở
+  `khien execgate` trong không gian người dùng.
+- Mới kiểm trong máy ảo, chưa trên máy thật đang chạy systemd.

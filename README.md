@@ -17,9 +17,8 @@ và kịch bản tấn công. Nó giải thích được từng quyết định:
 **Không là:** phần mềm diệt virus dùng cho production. Chưa đọ với mã độc thật
 ngoài đời, chưa được ai bên ngoài kiểm định. Kẻ đã có shell quản trị thì lớp
 hành vi gần như không thấy họ (chỉ còn lớp canh file trọng yếu). Kỹ thuật nào
-chưa có luật thì không thấy. eBPF LSM mới dừng ở mức tham chiếu, chưa chặn
-end-to-end được trên máy phát triển này (lý do: kernel lockdown, xem
-`ebpf-lsm/README.md`). Thư viện ML-KEM/ML-DSA dùng ở đây chưa được kiểm toán độc lập.
+chưa có luật thì không thấy. Lớp eBPF tự bảo vệ mới kiểm trong máy ảo, chưa
+trên máy thật chạy systemd. Thư viện ML-KEM/ML-DSA dùng ở đây chưa được kiểm toán độc lập.
 Lớp học thói quen chỉ là đếm tần suất, không phải học máy hay AI.
 
 **Lằn ranh:** chỉ tước vũ khí — diệt, cách ly, vô hiệu, đánh lừa trên sân nhà.
@@ -205,7 +204,7 @@ khien vault guard <kho> [--allow EXE] [--kill-on-decoy]  # canh kho
 khien baseline learn / --secs 3600 --out m.json    # học thói quen exec
 khien baseline watch / --model m.json [--strict]   # báo cặp cha->con lạ
 khien simulate [--lab <thư-mục>] [kỹ-thuật...]    # sinh mẫu tấn công
-khien setup --config <file>                        # chuẩn bị máy theo cấu hình
+khien setup --config <file>                        # chuẩn bị máy theo cấu hình (xem docs/thiet-ke.md)
 khien guard --config <file>                        # chạy mọi lớp theo cấu hình
 khien rules                                        # liệt kê luật đang nạp
 ```
@@ -259,7 +258,9 @@ rất ngắn; chế độ `--block` giữ tiến trình lại nên lấy đượ
 
 ## Kết quả đo trên dữ liệu thật
 
-Các số dưới đây không dùng mẫu do dự án tự viết.
+Các số dưới đây không dùng mẫu do dự án tự viết. Mẫu mã độc thật thì chưa
+đo: `lab/real-samples.sh` quét tĩnh (không chạy mẫu) một thư mục mẫu, dùng
+trên máy ảo cô lập, không mạng; xem chú thích trong script.
 
 **Báo nhầm trên phần mềm sạch.** Quét 83.685 file trong `/usr`, `/opt` và
 toolchain Rust của máy phát triển. Bản đầu báo nhầm 539 file — toàn bộ do luật
@@ -298,6 +299,28 @@ polling; luật mới cho công cụ có lối thoát ra shell (awk, find, xargs
 khi web server gọi thẳng; và luật xét cả tổ tiên, không chỉ cha trực tiếp. Cột
 "trước khi sửa" đã bỏ các lần bắt do lỗi của chính bộ chạy thử (web server giả
 đặt trong /tmp nên dính luật `exec-from-temp`).
+
+**Đề lạ** (`lab/art-heldout.py`). Để tránh học tủ, cấu hình một máy
+(`deploy/khien.toml`) được commit trước khi đọc lệnh của bài nào, rồi chạy
+mọi bài Linux của 10 kỹ thuật (bám trụ, setuid, lục tìm bí mật), không sửa
+luật. 52 bài chạy được, bỏ 4 bài cần systemd đang chạy, `at` hay wireguard.
+
+| nhóm                                         | đề lạ  | sau khi sửa mồi |
+|----------------------------------------------|--------|-----------------|
+| bám trụ (rc.local, systemd, tài khoản, .bashrc, PAM) | 15/17 | 15/17   |
+| setuid, capabilities                         | 2/7    | 2/7             |
+| lục tìm bí mật (find + cat/cp)               | 1/28   | 4/28            |
+| tổng                                         | 18/52  | 21/52           |
+
+Lọt ở nhóm bám trụ: `/etc/rc.common` và `~/.shrc`, không có trong danh sách
+canh. Nhóm setuid: chỉ đặt bit mà không chạy thì không lớp nào thấy. Nhóm lục
+bí mật thấp vì các bài tìm đúng tên (`id_rsa`, `.git-credentials`, `.npmrc`,
+`.kube/config`…) mà máy thử không có file nào như vậy: khóa thật tên
+`id_ed25519`, mồi tên `id_rsa_backup`. Không có gì bị lấy, nhưng cũng không có
+gì để báo. Sửa sau khi đo: thêm mồi mang đúng tên công cụ trộm hay tìm, trong
+một thư mục phần mềm thật không đọc tới; nhóm này lên 4/28. Hai bài dùng
+`rsync` không chạy thật vì máy thử không có rsync, vẫn tính là lọt. Cột thứ
+hai là số sau khi đã nhìn đề, nên chỉ cột đầu là phép đo không học tủ.
 
 **Học thói quen exec** (`lab/baseline-experiment.sh`). Học 200 giây trên máy có
 một dịch vụ giả `backupd` chạy tar/gzip định kỳ, cộng tải làm việc A: 1.948 lần
@@ -342,13 +365,13 @@ năng, nơi có thẩm quyền xuyên biên giới.
 Lớp cổng exec và hộp cát cần quyền cao (CAP_SYS_ADMIN) và nên chạy trong môi
 trường cô lập. Mẫu mô phỏng vô hại nhưng vẫn chỉ nên chạy trong lab.
 
-Backend eBPF LSM (`ebpf-lsm/`) là hướng chặn exec mạnh hơn (bao cả memfd ngay
-tại kernel). Chương trình biên dịch và parse được; nạp được trên host không
-bật kernel lockdown. Trên microVM phát triển hiện tại, lockdown chế độ
-`integrity` (ép từ cấu hình kernel) chặn nạp chương trình BPF loại LSM, nên
-bước chặn end-to-end chưa kiểm chứng được ở đây — chi tiết trong
-`ebpf-lsm/README.md`. Lớp đã kiểm chứng cho "chặn trước khi chạy" là
-`khien execgate` (fanotify), vốn không cần nạp code vào kernel.
+eBPF LSM (`ebpf-lsm/`) chặn exec ngay tại kernel (cả memfd) và tự bảo vệ
+khien: root không gửi được tín hiệu, không đọc được bộ nhớ hay environ của
+khien, không gọi được `bpf()` để gỡ chương trình. Microvm phát triển ép
+lockdown nên không nạp được; đã kiểm đầu-cuối trong máy ảo QEMU với kernel
+Ubuntu 6.8 (`ebpf-lsm/vm-test.sh`): 6/6 phép thử đạt, `kill -9` từ shell root
+bị từ chối. pid 1 (systemd) được chừa để máy còn tắt được. Root vẫn còn
+đường đổi kernel hay tham số khởi động rồi khởi động lại.
 
 ## Về dự án
 
