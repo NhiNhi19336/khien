@@ -1,21 +1,26 @@
 # khien
 
 Khiên chống mã độc trên Linux, viết bằng Rust. Thay vì chờ vá từng lỗ hổng,
-khien chặn *hành vi khai thác* — che lỗ trong lúc chưa có bản vá. Kèm một lab
-mô phỏng tấn công vô hại để chấm điểm chính nó.
+khien chặn *hành vi khai thác* — che lỗ trong lúc chưa có bản vá. Kèm kho khóa
+có thuật toán hậu lượng tử được canh bằng fanotify, và các bộ đo để chấm điểm
+chính nó, gồm cả bài kiểm thử của bên thứ ba (Atomic Red Team).
 
 ## Nó là gì, không là gì
 
-**Là:** một dự án nghiên cứu phòng thủ viết bằng Rust, chạy được và tự chấm
-điểm được. Mọi lớp đều kiểm chứng trên môi trường thật ở đây — chữ ký,
-heuristic, khiên hành vi, cách ly hoàn tác, detonation, honeytoken, honeypot,
-cổng exec bằng fanotify. Nó giải thích được từng quyết định: bắt gì, vì luật nào.
+**Là:** một dự án nghiên cứu phòng thủ viết bằng Rust, chạy được và có số đo.
+Ngoài mẫu mô phỏng của chính dự án, nó đã được đo trên 83.685 file sạch thật
+(báo nhầm), binary nén bằng UPX thật, và 33 bài Linux của Atomic Red Team — bộ
+kiểm thử tấn công do bên thứ ba viết. Phần mật mã hậu lượng tử được đối chiếu
+với một bản cài đặt độc lập. Lớp học thói quen exec được đo bằng tải bình thường
+và kịch bản tấn công. Nó giải thích được từng quyết định: bắt gì, vì luật nào.
 
-**Không là:** phần mềm diệt virus dùng cho production. Mới chỉ thử với mẫu mô
-phỏng vô hại do chính dự án viết, chưa đọ với mã độc thật, chưa qua kiểm thử độc
-lập. Kỹ thuật nào chưa có luật thì không thấy. eBPF LSM mới dừng ở mức tham
-chiếu, chưa chặn end-to-end được trên máy phát triển này (lý do: kernel lockdown,
-xem `ebpf-lsm/README.md`).
+**Không là:** phần mềm diệt virus dùng cho production. Chưa đọ với mã độc thật
+ngoài đời, chưa được ai bên ngoài kiểm định. Kẻ đã có shell quản trị thì lớp
+hành vi gần như không thấy họ (chỉ còn lớp canh file trọng yếu). Kỹ thuật nào
+chưa có luật thì không thấy. eBPF LSM mới dừng ở mức tham chiếu, chưa chặn
+end-to-end được trên máy phát triển này (lý do: kernel lockdown, xem
+`ebpf-lsm/README.md`). Thư viện ML-KEM/ML-DSA dùng ở đây chưa được kiểm toán độc lập.
+Lớp học thói quen chỉ là đếm tần suất, không phải học máy hay AI.
 
 **Lằn ranh:** chỉ tước vũ khí — diệt, cách ly, vô hiệu, đánh lừa trên sân nhà.
 Không trưng dụng: không chiếm mã độc, không tự lan, không phản công. Cố ý giữ vậy.
@@ -37,7 +42,9 @@ bắt nhầm tiến trình lành còn nguy hơn không có khiên.
 ## Các lớp
 
 1. **Chữ ký** — so sha256 và mẫu byte. Chính xác, nhưng chỉ bắt được cái đã biết.
-2. **Heuristic** — chấm entropy ELF để đoán file bị nén/mã hóa.
+2. **Heuristic** — chấm entropy của *segment thực thi* trong ELF để đoán file
+   bị nén/mã hóa. Đo trên segment chứ không trên toàn file, vì bảng dữ liệu và
+   section debug nén hợp lệ cũng có entropy cao (xem "Kết quả đo").
 3. **Khiên hành vi** — quét tiến trình mới, so với luật mô tả hành vi khai
    thác: web server sinh shell / trình thông dịch / công cụ tải / công cụ tạo
    hầm, chạy từ memfd, mở reverse shell, nạp module kernel… Đổi con mã độc nào
@@ -64,7 +71,8 @@ Lớp giám sát tiến trình có hai cách chặn:
 - **Cổng exec** (`khien execgate`) — dùng `fanotify` `FAN_OPEN_EXEC_PERM` xét
   mỗi lần một file sắp chạy và từ chối *trước khi* nó chạy dòng đầu (execve trả
   về EPERM). Cần CAP_SYS_ADMIN. Bắt file trên đĩa, không bắt memfd — memfd để
-  lớp polling lo. Hướng production dùng eBPF LSM để bao cả hai; xem `ebpf-lsm/`.
+  lớp polling lo. Luật `kill` thì từ chối, luật `alert` thì chỉ báo. Hướng
+  production dùng eBPF LSM để bao cả hai; xem `ebpf-lsm/`.
 
 ### Hai lớp đánh lừa (deception)
 
@@ -83,10 +91,58 @@ Honeytoken `--block` giữ tiến trình lại tới khi trả lời, nên luôn
 
 ### Canh file trọng yếu (tripwire / FIM)
 
-`khien tripwire` canh các file mà chỉnh sửa gần như luôn đáng ngờ
-(`/etc/ld.so.preload`, `/etc/passwd`, `/etc/sudoers`, `~/.ssh/authorized_keys`…)
-qua `fanotify` `FAN_MODIFY`. Ai sửa là báo kèm pid. Chỉ báo, không chặn: những
-file này được hệ thống đọc liên tục, chặn mở sẽ làm hỏng máy.
+`khien tripwire` canh các file và thư mục mà thay đổi gần như luôn đáng ngờ
+(`/etc/ld.so.preload`, `/etc/passwd`, `/etc/sudoers`, `/etc/sudoers.d/`,
+`/etc/cron.*`, `/var/spool/cron/`, `/etc/systemd/system/`, `/etc/profile.d/`,
+`~/.ssh/authorized_keys`…). Ai sửa, tạo, xóa hay thay file là báo kèm pid.
+
+Canh theo *tên trong thư mục* (fanotify chế độ FID), không theo inode. Bản cũ
+canh inode và Atomic Red Team lộ ra hai lỗ: file chưa tồn tại thì không canh
+được, và `sed -i`/`visudo` thay file bằng đổi tên đè làm tripwire mù hẳn với
+file đó từ lần ấy trở đi. Chỉ báo, không chặn: những file này được hệ thống
+đọc liên tục, chặn sẽ làm hỏng máy.
+
+### Kho khóa (vault) và mật mã hậu lượng tử
+
+`khien vault` tạo, cất và canh khóa bí mật trên máy mình.
+
+- Thuật toán: `ed25519`; `ml-dsa-65` (FIPS 204, ký số hậu lượng tử);
+  `hybrid-sign` (Ed25519 + ML-DSA-65, chữ ký chỉ hợp lệ khi cả hai phần hợp
+  lệ); `hybrid-kem` (X25519 + ML-KEM-768, FIPS 203) để niêm phong file. Dạng lai
+  là cách làm khuyến nghị cho giai đoạn chuyển tiếp: chỉ bị phá khi cả thuật
+  toán cổ điển lẫn hậu lượng tử cùng bị phá.
+- Chỉ lưu seed. Seed được mã hóa trên đĩa bằng Argon2id (64 MiB, 3 vòng) và
+  XChaCha20-Poly1305; tên khóa nằm trong dữ liệu xác thực nên đổi tên hay sửa
+  một byte là giải mã hỏng.
+- `vault guard` dùng `FAN_OPEN_PERM`: chỉ khien (và chương trình thêm bằng
+  `--allow`) mở được file khóa. Kho có sẵn mồi nhử (khóa AWS, `.env`, khóa SSH
+  giả); ai đọc mồi bị chặn và lộ đủ danh tính. Bản kê mồi cất trong
+  `vault.toml`, file này cũng được canh — không đặt cạnh mồi như honeytoken thường.
+- Mật mã lấy nguyên từ RustCrypto và dalek, khien chỉ ghép lại, không tự viết
+  thuật toán.
+
+Tự tấn công thử guard tìm ra ba đường vòng, đã đóng: đọc qua hardlink ở thư
+mục khác, dời file khóa ra chỗ khác rồi đọc (sửa bằng dấu trên inode, phân
+loại theo inode thay vì đường dẫn), và chạy chính khien với `LD_PRELOAD` để
+tiêm mã (sửa bằng từ chối khi môi trường có biến nạp thư viện).
+
+`lab/pqc-interop.sh` đối chiếu với thư viện `cryptography` của Python (bản cài
+đặt độc lập): cùng seed ra cùng khóa công khai, Python xác minh chữ ký ML-DSA
+của khien và ngược lại, khien giải đúng bản mã ML-KEM do Python đóng gói.
+
+### Học thói quen exec (baseline)
+
+`khien baseline learn` ghi lại trong một khoảng thời gian chương trình nào sinh
+ra chương trình nào, dưới dạng cặp `cha -> con@nơi` (nơi: hệ thống, tạm, nhà,
+memfd, khác). `khien baseline watch` báo cặp chưa từng gặp. Đây là đếm tần
+suất, không phải học máy: không có mô hình thống kê, chỉ có danh sách cặp đã
+thấy và một ngưỡng.
+
+Hai cách bớt ồn. Tên mang hash và script của dpkg được gộp
+(`build-script-build-1a2b…` thành `build-script-build-#`). Cha từng sinh từ 8
+loại con trở lên (shell, make…) bị coi là đa dạng và bỏ qua ở chế độ thường;
+`--strict` tắt bước này. `--only nginx,backupd` chỉ xét các dịch vụ được kê, và
+với chúng mọi cặp mới đều báo. Chỉ báo, không chặn.
 
 ## Chạy
 
@@ -97,8 +153,8 @@ cargo test --release
 cargo run --release --bin khien-bench
 ```
 
-Chấm điểm các lớp nâng cao (detonation, honeytoken, honeypot, execgate).
-execgate cần root; không có thì tự bỏ qua, không tính là trượt:
+Chấm điểm các lớp nâng cao (detonation, honeytoken, honeypot, execgate,
+vault). execgate và vault cần root; không có thì tự bỏ qua, không tính là trượt:
 
 ```
 cargo run --release --bin khien-redteam
@@ -115,6 +171,16 @@ khien detonate [chương-trình -- args...]          # nổ trong hộp cát, so
 khien honeytoken plant <thư-mục>                  # đặt mồi nhử
 khien honeytoken watch <thư-mục> [--block]        # canh mồi
 khien honeypot [--addr IP:PORT] [--service ssh]   # máy bẫy
+khien tripwire [đường-dẫn...]                      # canh file/thư mục trọng yếu
+khien vault init <kho>                             # tạo kho (kèm mồi)
+khien vault keygen <kho> <tên> --alg hybrid-sign   # ed25519|ml-dsa-65|hybrid-sign|hybrid-kem
+khien vault sign <kho> <tên> <file>                # ký, ra <file>.sig
+khien vault verify <khóa.pub> <file>               # xác minh
+khien vault seal <khóa.pub> <vào> <ra>             # niêm phong (hybrid-kem)
+khien vault open <kho> <tên> <vào> <ra>            # mở niêm phong
+khien vault guard <kho> [--allow EXE] [--kill-on-decoy]  # canh kho
+khien baseline learn / --secs 3600 --out m.json    # học thói quen exec
+khien baseline watch / --model m.json [--strict]   # báo cặp cha->con lạ
 khien simulate [--lab <thư-mục>] [kỹ-thuật...]    # sinh mẫu tấn công
 khien rules                                        # liệt kê luật đang nạp
 ```
@@ -152,25 +218,94 @@ Kết quả một lần chạy:
 
 Tổng: phát hiện 8/8 mẫu độc, báo nhầm 0/2 mẫu sạch, chặn 3/3 hành vi cần diệt.
 
-`khien-redteam` chấm bốn lớp nâng cao, một lần chạy (có root):
+`khien-redteam` chấm năm lớp nâng cao, một lần chạy (có root):
 
-| lớp        | kết quả                                         |
-|------------|-------------------------------------------------|
-| detonation | bắt payload EICAR trong RAM dù đĩa sạch, ~300 ms |
-| honeytoken | mồi dính, báo pid kẻ đọc trộm                    |
-| honeypot   | ghi lại địa chỉ và byte dò quét                 |
-| execgate   | chặn web-shell exec trước khi chạy (EPERM)       |
+| lớp        | kết quả                                                    |
+|------------|------------------------------------------------------------|
+| detonation | bắt payload EICAR trong RAM dù đĩa sạch, ~300 ms            |
+| honeytoken | mồi dính, báo pid kẻ đọc trộm                               |
+| honeypot   | ghi lại địa chỉ và byte dò quét                            |
+| execgate   | chặn web-shell exec trước khi chạy (EPERM)                  |
+| vault      | chặn đọc khóa trực tiếp, qua hardlink, đọc mồi; khien vẫn dùng được khóa |
 
 Cả hai bộ chấm điểm thoát với mã khác 0 nếu có mục không đạt — dùng được trong
 CI. (honeytoken ở chế độ thông báo có thể không kịp lấy pid của tiến trình sống
 rất ngắn; chế độ `--block` giữ tiến trình lại nên lấy được.)
 
+## Kết quả đo trên dữ liệu thật
+
+Các số dưới đây không dùng mẫu do dự án tự viết.
+
+**Báo nhầm trên phần mềm sạch.** Quét 83.685 file trong `/usr`, `/opt` và
+toolchain Rust của máy phát triển. Bản đầu báo nhầm 539 file — toàn bộ do luật
+entropy, vì nó đo cả file nên dính section debug nén hợp lệ và thư viện có bảng
+dữ liệu lớn (bảng mã GB18030, dữ liệu giọng nói, hệ số lọc âm thanh). Sau khi
+chuyển sang đo segment thực thi: 0 báo nhầm. Cùng lúc vẫn bắt 6/6 binary hệ
+thống nén bằng UPX 4.2 và 2/2 mẫu UPX của Atomic Red Team (một mẫu bị sửa
+header để né). Segment thực thi của binary sạch có entropy 5,5–6,3 bit/byte,
+của binary UPX là 7,77–7,93.
+
+**Tải làm việc bình thường.** Chạy `shield`, `execgate` và `tripwire` trong khi
+build Rust, git, pip, npm, venv, gcc, `apt-get install`: 0 lần chặn hay diệt
+nhầm, 1 cảnh báo. Cảnh báo đó là shell chạy file vừa biên dịch trong /tmp —
+đúng điều luật `exec-from-temp` mô tả, nhưng với người lập trình là tiếng ồn,
+nên luật này chỉ báo. Trước đó luật này còn kêu vì cargo chạy build-script
+trong /tmp; đã thêm ngoại lệ cho công cụ build (chỉ được phép ở luật alert, vì
+tên tiến trình cha giả mạo được).
+
+**Atomic Red Team** (`lab/atomic-red-team.sh`). 33 lần chạy từ 24 bài Linux, đã
+đọc từng lệnh trước khi chạy và loại các bài phá hủy (T1070.004 #8 là
+`rm -rf /`) hoặc cần máy từ xa.
+
+| nhóm                                   | trước khi sửa | sau khi sửa |
+|----------------------------------------|---------------|-------------|
+| bám trụ (cron, sudoers, ld.so.preload, authorized_keys) | 1/8 | 8/8 |
+| khai thác qua web server               | 3/9           | 8/9         |
+| binary nén (UPX)                       | 2/2           | 2/2         |
+| chạy từ shell quản trị (curl \| bash, base64 \| bash, xóa file, ...) | 0/14 | 1/14 |
+
+Nhóm cuối thấp là chủ ý: khien không coi người quản trị chạy script là tấn
+công, nên kẻ đã có shell như vậy thì lớp hành vi gần như không thấy họ. Bài duy
+nhất bị bắt là `insmod` (luật chỉ-báo nạp module kernel). Lọt ở nhóm web: `yes`
+đốt CPU (chưa có luật về mức dùng tài nguyên). Nhóm web tăng nhờ ba việc:
+`execgate` xét mọi lần exec nên không lọt tiến trình sống vài mili giây như
+polling; luật mới cho công cụ có lối thoát ra shell (awk, find, xargs, vim…)
+khi web server gọi thẳng; và luật xét cả tổ tiên, không chỉ cha trực tiếp. Cột
+"trước khi sửa" đã bỏ các lần bắt do lỗi của chính bộ chạy thử (web server giả
+đặt trong /tmp nên dính luật `exec-from-temp`).
+
+**Học thói quen exec** (`lab/baseline-experiment.sh`). Học 200 giây trên máy có
+một dịch vụ giả `backupd` chạy tar/gzip định kỳ, cộng tải làm việc A: 1.948 lần
+exec, 24 chương trình cha. Sau đó đo báo nhầm trên hai tải bình thường khác — B,
+và C gồm việc không có trong A (git clone, cargo doc, pip, make, apt cài lại
+gói, node, xz…) — và đo phát hiện trên 9 kịch bản: 5 qua web server, 4 khi
+`backupd` bị chiếm (tải payload, sinh shell, chạy file /tmp, gọi python).
+
+| chế độ                   | báo nhầm B | báo nhầm C | phát hiện |
+|--------------------------|------------|------------|-----------|
+| thường                   | 5 cặp      | 3 cặp      | 6/9       |
+| `--strict`               | 9 cặp      | 6 cặp      | 9/9       |
+| `--only backupd,nginx`   | 0          | 0          | 9/9       |
+
+Báo nhầm ở hai chế độ đầu đều là việc của người dùng: cargo sinh rustdoc,
+dpkg chạy script cài gói, shell gọi xz. Chế độ `--only` bắt được cả `yes` đốt
+CPU mà luật bỏ sót, vì web server lúc học chưa từng sinh tiến trình con nào.
+Cách dùng hợp lý vì vậy là canh dịch vụ có hành vi ổn định (web server, daemon),
+không canh phiên làm việc của người.
+
+Cần đọc các số này dè dặt. Ngưỡng 8, cách gộp tên và chế độ `--only` được chọn
+sau khi đã thấy kết quả trên B, và một phần sau một lần chạy C ở bản trước; bản
+cuối học lại từ đầu nhưng C không còn là dữ liệu hoàn toàn chưa nhìn. 200 giây
+là quá ngắn — máy thật cần học nhiều ngày để gặp cả việc chạy theo tuần, theo
+tháng. Và học trên máy đã nhiễm thì học luôn thói xấu.
+
 ## Giới hạn
 
-Đây là khiên luật, chưa phải khiên "thông minh". Nó chính xác và giải thích
-được, nhưng kỹ thuật nào chưa có luật thì không thấy. Phát hiện bất thường
-bằng học máy là hướng sau, không phải bản này — và sẽ không được gắn nhãn
-thông minh khi chưa phải.
+Đây chủ yếu là khiên luật: chính xác, giải thích được, nhưng kỹ thuật nào
+chưa có luật thì không thấy. Lớp học thói quen exec bù được một phần cho các
+dịch vụ có hành vi ổn định, nhưng nó chỉ đếm tần suất. Học máy thật cần dữ liệu
+mã độc thật có nhãn, thứ dự án chưa có — và khien sẽ không được gắn nhãn thông
+minh khi chưa phải.
 
 Lằn ranh cố định: khien chỉ **tước vũ khí** (diệt, cách ly, vô hiệu, đánh lừa
 trên sân nhà). Nó không **trưng dụng** — không chiếm mã độc rồi sai khiến,

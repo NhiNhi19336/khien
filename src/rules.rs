@@ -144,6 +144,14 @@ pub struct ShieldRule {
     pub exe_prefix: Vec<String>,
     #[serde(default)]
     pub exclude_exe_prefix: Vec<String>,
+    /// Bỏ qua nếu tiến trình cha có comm này. comm do tiến trình tự đặt được
+    /// (prctl), nên chỉ dùng để giảm tiếng ồn ở luật alert, không dùng ở
+    /// luật kill: kẻ tấn công đổi tên cha là né được.
+    #[serde(default)]
+    pub exclude_parent_comm: Vec<String>,
+    /// Một trong các đời cha (tới proc::ANCESTOR_DEPTH) có comm này.
+    #[serde(default)]
+    pub ancestor_comm: Vec<String>,
     #[serde(default)]
     pub exe_deleted: Option<bool>,
     #[serde(default)]
@@ -153,6 +161,7 @@ pub struct ShieldRule {
 impl ShieldRule {
     fn has_condition(&self) -> bool {
         !self.parent_comm.is_empty()
+            || !self.ancestor_comm.is_empty()
             || !self.exe_name.is_empty()
             || !self.exe_prefix.is_empty()
             || self.exe_deleted.is_some()
@@ -165,7 +174,13 @@ impl ShieldRule {
         if self.exclude_exe_prefix.iter().any(|x| exe.starts_with(x.as_str())) {
             return false;
         }
+        if self.exclude_parent_comm.contains(&p.parent_comm) {
+            return false;
+        }
         if !self.parent_comm.is_empty() && !self.parent_comm.contains(&p.parent_comm) {
+            return false;
+        }
+        if !self.ancestor_comm.is_empty() && !p.ancestors.iter().any(|a| self.ancestor_comm.contains(a)) {
             return false;
         }
         if !self.exe_name.is_empty() {
@@ -195,6 +210,11 @@ impl ShieldSet {
     fn validate(&self) -> Result<()> {
         for r in &self.shield {
             ensure!(r.has_condition(), "khiên {}: cần ít nhất một điều kiện", r.name);
+            ensure!(
+                r.exclude_parent_comm.is_empty() || r.action != Action::Kill,
+                "khiên {}: exclude_parent_comm né được bằng đổi tên, không dùng cho action=kill",
+                r.name
+            );
         }
         Ok(())
     }
@@ -248,6 +268,7 @@ mod tests {
             exe_deleted: deleted,
             cmdline: cmd.into(),
             parent_comm: parent.into(),
+            ancestors: vec![parent.into(), "bash".into()],
         }
     }
 
@@ -260,6 +281,40 @@ mod tests {
         let s = load_signatures(None).unwrap();
         assert!(!s.signature.is_empty() && !s.hash.is_empty());
         assert!(!load_shields(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn build_tool_in_tmp_is_not_noise() {
+        let r = rule("exec-from-temp");
+        let bs = "/tmp/x/target/release/build/foo/build-script-build";
+        assert!(!r.matches(&proc("cargo", bs, false, bs)));
+        assert!(r.matches(&proc("bash", "/tmp/dropper", false, "/tmp/dropper")));
+    }
+
+    #[test]
+    fn kill_rule_cannot_use_parent_exclusion() {
+        let toml = r#"
+            [[shield]]
+            name = "x"
+            severity = "high"
+            action = "kill"
+            exe_prefix = ["/tmp/"]
+            exclude_parent_comm = ["cargo"]
+        "#;
+        let set: ShieldSet = toml::from_str(toml).unwrap();
+        assert!(set.validate().is_err());
+    }
+
+    #[test]
+    fn web_descendant_shell() {
+        let r = rule("web-descendant-shell");
+        let mut p = proc("awk", "/usr/bin/sh", false, "sh -c id");
+        assert!(!r.matches(&p));
+        p.ancestors = vec!["awk".into(), "nginx".into(), "systemd".into()];
+        assert!(r.matches(&p));
+        let esc = rule("web-server-shell-escape");
+        assert!(esc.matches(&proc("nginx", "/usr/bin/awk", false, "awk")));
+        assert!(!esc.matches(&proc("bash", "/usr/bin/awk", false, "awk")));
     }
 
     #[test]

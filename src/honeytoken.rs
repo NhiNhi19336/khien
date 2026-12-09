@@ -56,18 +56,21 @@ fn file_name(kind: &str) -> &'static str {
 
 pub const KINDS: &[&str] = &["aws", "env", "ssh"];
 
+/// Tạo một mồi trong thư mục, không ghi bản kê. Ai giữ bản kê thì tự lo
+/// giấu nó (vd vault cất trong vault.toml, file cũng được canh).
+pub fn make_decoy(dir: &Path, kind: &str) -> Result<Decoy> {
+    let c = canary();
+    let path = dir.join(file_name(kind));
+    fs::write(&path, body(kind, &c))?;
+    // Quyền như bí mật thật, để trông đáng tin.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(Decoy { path, canary: c, kind: kind.to_string() })
+}
+
 /// Đặt một bộ mồi vào thư mục. Ghi kèm bản kê .khien-decoys.json.
 pub fn plant(dir: &Path, kinds: &[&str]) -> Result<Vec<Decoy>> {
     fs::create_dir_all(dir)?;
-    let mut decoys = Vec::new();
-    for &k in kinds {
-        let c = canary();
-        let path = dir.join(file_name(k));
-        fs::write(&path, body(k, &c))?;
-        // Quyền như bí mật thật, để trông đáng tin.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        decoys.push(Decoy { path, canary: c, kind: k.to_string() });
-    }
+    let decoys = kinds.iter().map(|k| make_decoy(dir, k)).collect::<Result<Vec<_>>>()?;
     let manifest = dir.join(".khien-decoys.json");
     fs::write(&manifest, serde_json::to_vec_pretty(&decoys)?)?;
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600))?;

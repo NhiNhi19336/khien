@@ -134,3 +134,141 @@ pub fn close_event(ev: &Event) {
         drop(unsafe { File::from_raw_fd(ev.fd) });
     }
 }
+
+// ---------------------------------------------------------------------------
+// Chế độ FID: sự kiện mang định danh thư mục + tên file thay vì fd. Nhờ vậy
+// thấy được tạo, xóa, đổi tên — những thứ chế độ fd không báo. Tripwire dùng
+// chế độ này để canh theo *tên* trong thư mục, không theo inode: thay file
+// bằng đổi tên đè (như `sed -i`, `visudo`) vẫn bị thấy.
+
+const FAN_EVENT_INFO_TYPE_FID: u8 = 1;
+const FAN_EVENT_INFO_TYPE_DFID_NAME: u8 = 2;
+const FAN_EVENT_INFO_TYPE_DFID: u8 = 3;
+const MAX_HANDLE_SZ: usize = 128;
+
+/// Sự kiện ở chế độ FID. `dir` là khóa định danh thư mục (so với `dir_key`).
+pub struct FidEvent {
+    pub mask: u64,
+    pub pid: i32,
+    pub dir: Vec<u8>,
+    pub name: Option<std::ffi::OsString>,
+}
+
+#[repr(C)]
+struct FileHandle {
+    handle_bytes: u32,
+    handle_type: i32,
+    f_handle: [u8; MAX_HANDLE_SZ],
+}
+
+/// Khóa định danh một thư mục, cùng dạng với khóa trong `FidEvent::dir`.
+pub fn dir_key(path: &Path) -> Result<Vec<u8>> {
+    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mut fh = FileHandle { handle_bytes: MAX_HANDLE_SZ as u32, handle_type: 0, f_handle: [0; MAX_HANDLE_SZ] };
+    let mut mount_id: libc::c_int = 0;
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_name_to_handle_at,
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            &mut fh as *mut FileHandle,
+            &mut mount_id as *mut libc::c_int,
+            0,
+        )
+    };
+    if r < 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("name_to_handle_at {}", path.display()));
+    }
+    Ok(handle_key(fh.handle_type, &fh.f_handle[..fh.handle_bytes as usize]))
+}
+
+fn handle_key(handle_type: i32, bytes: &[u8]) -> Vec<u8> {
+    let mut k = handle_type.to_ne_bytes().to_vec();
+    k.extend_from_slice(bytes);
+    k
+}
+
+impl Fanotify {
+    /// Nhóm chỉ báo (không chặn), báo thư mục + tên file.
+    pub fn init_fid(nonblock: bool) -> Result<Self> {
+        let mut flags = libc::FAN_CLASS_NOTIF | libc::FAN_CLOEXEC | libc::FAN_REPORT_DFID_NAME;
+        if nonblock {
+            flags |= libc::FAN_NONBLOCK;
+        }
+        let fd = unsafe { libc::fanotify_init(flags, (libc::O_RDONLY | libc::O_CLOEXEC) as u32) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("fanotify_init FID (cần CAP_SYS_ADMIN, kernel 5.9+)");
+        }
+        Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(fd) } })
+    }
+
+    /// Đọc một đợt sự kiện ở chế độ FID.
+    pub fn read_fid(&self) -> Result<Vec<FidEvent>> {
+        let mut buf = vec![0u8; 16 * 1024];
+        let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                return Ok(Vec::new());
+            }
+            return Err(e).context("read fanotify");
+        }
+        Ok(parse_fid_events(&buf[..n as usize]))
+    }
+}
+
+fn rd_u16(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_ne_bytes(b.get(o..o + 2)?.try_into().ok()?))
+}
+fn rd_u32(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_ne_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+
+/// Tách bộ đệm thành sự kiện. Đọc từng trường theo offset, có kiểm biên,
+/// không ép kiểu con trỏ: bộ đệm do kernel ghi nhưng vẫn kiểm cho chắc.
+pub fn parse_fid_events(buf: &[u8]) -> Vec<FidEvent> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while let (Some(len), Some(meta_len)) = (rd_u32(buf, off), rd_u16(buf, off + 6)) {
+        let (len, meta_len) = (len as usize, meta_len as usize);
+        if len < 24 || meta_len < 24 || off + len > buf.len() || buf[off + 4] != FANOTIFY_METADATA_VERSION {
+            break;
+        }
+        let mask = u64::from_ne_bytes(buf[off + 8..off + 16].try_into().unwrap());
+        let pid = rd_u32(buf, off + 20).unwrap_or(0) as i32;
+        let mut ev = FidEvent { mask, pid, dir: Vec::new(), name: None };
+        let mut io = off + meta_len;
+        while io + 4 <= off + len {
+            let ty = buf[io];
+            let ilen = rd_u16(buf, io + 2).unwrap_or(0) as usize;
+            if ilen < 4 || io + ilen > off + len {
+                break;
+            }
+            let rec = &buf[io..io + ilen];
+            // hdr(4) + fsid(8) + handle_bytes(4) + handle_type(4) + f_handle[...]
+            if matches!(ty, FAN_EVENT_INFO_TYPE_DFID_NAME | FAN_EVENT_INFO_TYPE_DFID | FAN_EVENT_INFO_TYPE_FID) {
+                if let (Some(hb), Some(ht)) = (rd_u32(rec, 12), rd_u32(rec, 16)) {
+                    let hs = 20usize;
+                    if let Some(h) = rec.get(hs..hs + hb as usize) {
+                        if ev.dir.is_empty() && ty != FAN_EVENT_INFO_TYPE_FID {
+                            ev.dir = handle_key(ht as i32, h);
+                        }
+                        if ty == FAN_EVENT_INFO_TYPE_DFID_NAME {
+                            let rest = &rec[hs + hb as usize..];
+                            let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+                            use std::os::unix::ffi::OsStrExt;
+                            let name = std::ffi::OsStr::from_bytes(&rest[..end]);
+                            if !name.is_empty() && name != "." {
+                                ev.name = Some(name.to_os_string());
+                            }
+                        }
+                    }
+                }
+            }
+            io += ilen;
+        }
+        out.push(ev);
+        off += len;
+    }
+    out
+}

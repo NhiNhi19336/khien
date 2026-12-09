@@ -96,14 +96,24 @@ impl Scanner {
             }
         }
         if data.starts_with(b"\x7fELF") {
-            let e = entropy(data);
+            // Chỉ đo segment thực thi. Đo toàn file thì section debug nén
+            // (hợp lệ) và bảng dữ liệu lớn ở segment chỉ-đọc bị báo nhầm;
+            // packer như UPX thì nhét payload nén vào chính segment thực thi.
+            // ELF hỏng không đọc được bảng segment thì đo toàn file.
+            let (e, scope) = match elf_exec_ranges(data) {
+                Some(r) if r.iter().map(|x| x.len()).sum::<usize>() >= MIN_LOADED => {
+                    (entropy_parts(r.iter().map(|x| &data[x.clone()])), "segment thực thi")
+                }
+                Some(_) => (0.0, ""),
+                None => (entropy(data), "toàn file, header hỏng"),
+            };
             if e >= self.heur.packed_elf_entropy {
                 push(
                     "heuristic",
                     "packed-elf",
                     Severity::Medium,
                     &Some("T1027.002".into()),
-                    format!("entropy {e:.2} bit/byte"),
+                    format!("entropy {e:.2} bit/byte ({scope})"),
                 );
             }
         }
@@ -160,18 +170,84 @@ impl Scanner {
 
 /// Entropy Shannon, đơn vị bit/byte, trong khoảng 0..=8.
 pub fn entropy(data: &[u8]) -> f64 {
-    if data.is_empty() {
+    entropy_parts(std::iter::once(data))
+}
+
+/// Entropy của nhiều đoạn gộp lại như một khối.
+pub fn entropy_parts<'a>(parts: impl Iterator<Item = &'a [u8]>) -> f64 {
+    let mut counts = [0u64; 256];
+    let mut n = 0u64;
+    for part in parts {
+        for &b in part {
+            counts[b as usize] += 1;
+        }
+        n += part.len() as u64;
+    }
+    if n == 0 {
         return 0.0;
     }
-    let mut counts = [0u64; 256];
-    for &b in data {
-        counts[b as usize] += 1;
-    }
-    let n = data.len() as f64;
+    let n = n as f64;
     counts.iter().filter(|&&c| c > 0).map(|&c| {
         let p = c as f64 / n;
         -p * p.log2()
     }).sum()
+}
+
+/// Dưới ngưỡng này code quá ít để entropy có nghĩa (vd file .debug tách
+/// riêng, code là NOBITS). Không kết luận.
+const MIN_LOADED: usize = 1024;
+
+/// Các khoảng byte trong file thuộc segment PT_LOAD có cờ thực thi (PF_X),
+/// đã gộp chỗ chồng nhau. None nếu header ELF không hợp lệ.
+/// Hỗ trợ ELF32/64, little/big endian.
+pub fn elf_exec_ranges(d: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
+    let class = *d.get(4)?;
+    let le = match *d.get(5)? {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let rd = |off: usize, len: usize| -> Option<u64> {
+        let b = d.get(off..off.checked_add(len)?)?;
+        let mut v = 0u64;
+        for i in 0..len {
+            let byte = if le { b[len - 1 - i] } else { b[i] };
+            v = (v << 8) | byte as u64;
+        }
+        Some(v)
+    };
+    // e_phoff, e_phentsize, e_phnum; rồi vị trí p_flags, p_offset, p_filesz
+    // trong một phdr, độ rộng trường, và kích thước phdr tối thiểu.
+    let (phoff, phentsize, phnum, o_fl, o_off, o_sz, wsz, min_ent) = match class {
+        1 => (rd(0x1C, 4)?, rd(0x2A, 2)?, rd(0x2C, 2)?, 24, 4, 16, 4, 32),
+        2 => (rd(0x20, 8)?, rd(0x36, 2)?, rd(0x38, 2)?, 4, 8, 32, 8, 56),
+        _ => return None,
+    };
+    if phnum == 0 || phentsize < min_ent {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for i in 0..phnum {
+        let base = usize::try_from(phoff.checked_add(i.checked_mul(phentsize)?)?).ok()?;
+        if rd(base, 4)? != 1 || rd(base + o_fl, 4)? & 1 == 0 {
+            continue; // không phải PT_LOAD, hoặc không thực thi
+        }
+        let off = usize::try_from(rd(base + o_off, wsz)?).ok()?;
+        let sz = usize::try_from(rd(base + o_sz, wsz)?).ok()?;
+        let end = off.checked_add(sz)?.min(d.len());
+        if off < end {
+            ranges.push(off..end);
+        }
+    }
+    ranges.sort_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for r in ranges {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    Some(merged)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -239,6 +315,25 @@ mod tests {
 
     fn rules_hit(data: &[u8]) -> Vec<String> {
         scanner().scan_bytes(Path::new("x"), data).into_iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn elf_exec_ranges_real_binary() {
+        let d = std::fs::read("/bin/ls").unwrap();
+        let r = elf_exec_ranges(&d).expect("ls là ELF hợp lệ");
+        let code: usize = r.iter().map(|x| x.len()).sum();
+        assert!(code > MIN_LOADED && code < d.len());
+        // Code thật không có entropy của dữ liệu nén.
+        assert!(entropy_parts(r.iter().map(|x| &d[x.clone()])) < 7.0);
+    }
+
+    #[test]
+    fn elf_exec_ranges_rejects_garbage() {
+        assert!(elf_exec_ranges(b"\x7fELF").is_none());
+        assert!(elf_exec_ranges(b"\x7fELF\x02\x01\x01\x00").is_none());
+        let mut bad = vec![0u8; 64];
+        bad[..6].copy_from_slice(b"\x7fELF\x09\x01");
+        assert!(elf_exec_ranges(&bad).is_none());
     }
 
     #[test]

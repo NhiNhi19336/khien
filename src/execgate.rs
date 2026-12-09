@@ -23,6 +23,7 @@ fn exec_context(pid: i32, exe_about_to_run: Option<String>) -> ProcInfo {
     let parent_comm = base.as_ref().map(|b| b.parent_comm.clone()).unwrap_or_default();
     let cmdline = base.as_ref().map(|b| b.cmdline.clone()).unwrap_or_default();
     let ppid = base.as_ref().map(|b| b.ppid).unwrap_or(0);
+    let ancestors = base.map(|b| b.ancestors).unwrap_or_default();
     ProcInfo {
         pid,
         ppid,
@@ -31,12 +32,20 @@ fn exec_context(pid: i32, exe_about_to_run: Option<String>) -> ProcInfo {
         exe_deleted: false,
         cmdline,
         parent_comm,
+        ancestors,
     }
 }
 
 /// Khớp khiên kill nào cũng là lý do từ chối exec.
 fn should_deny<'a>(rules: &'a [ShieldRule], p: &ProcInfo) -> Option<&'a ShieldRule> {
     rules.iter().find(|r| r.action == Action::Kill && r.matches(p))
+}
+
+/// Luật khớp để báo cáo: ưu tiên luật kill, không có thì luật alert. Luật
+/// alert chỉ được báo, không làm exec bị từ chối. Xét ở đây thì luật alert
+/// không còn lọt tiến trình chạy rất ngắn như khi chỉ có lớp polling.
+fn matching<'a>(rules: &'a [ShieldRule], p: &ProcInfo) -> Option<&'a ShieldRule> {
+    should_deny(rules, p).or_else(|| rules.iter().find(|r| r.action == Action::Alert && r.matches(p)))
 }
 
 pub struct GateStats {
@@ -58,7 +67,7 @@ pub fn run(
     rules: Vec<ShieldRule>,
     dry_run: bool,
     stats: &GateStats,
-    mut on_decision: impl FnMut(&ProcInfo, Option<&str>),
+    mut on_decision: impl FnMut(&ProcInfo, Option<&ShieldRule>),
 ) -> Result<()> {
     let fa = Fanotify::init(true)?;
     fa.mark(libc::FAN_MARK_MOUNT, FAN_OPEN_EXEC_PERM, mount_point)?;
@@ -75,16 +84,9 @@ pub fn run(
                 None // không tự chặn mình
             } else {
                 let p = exec_context(ev.pid, exe.clone());
-                match should_deny(&rules, &p) {
-                    Some(rule) => {
-                        on_decision(&p, Some(&rule.name));
-                        Some(rule.name.clone())
-                    }
-                    None => {
-                        on_decision(&p, None);
-                        None
-                    }
-                }
+                let rule = matching(&rules, &p);
+                on_decision(&p, rule);
+                rule.filter(|r| r.action == Action::Kill).map(|r| r.name.clone())
             };
             let allow = dry_run || decision_deny.is_none();
             fa.respond(ev, allow)?;
@@ -123,7 +125,7 @@ mod tests {
     use crate::rules;
 
     fn proc(parent: &str, exe: &str) -> ProcInfo {
-        ProcInfo { pid: 9, ppid: 1, comm: String::new(), exe: Some(exe.into()), exe_deleted: false, cmdline: String::new(), parent_comm: parent.into() }
+        ProcInfo { pid: 9, ppid: 1, comm: String::new(), exe: Some(exe.into()), exe_deleted: false, cmdline: String::new(), parent_comm: parent.into(), ancestors: vec![parent.into()] }
     }
 
     #[test]

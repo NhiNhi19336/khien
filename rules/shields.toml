@@ -5,6 +5,8 @@
 #
 # Các điều kiện ghi trong một khiên phải cùng đúng thì khiên mới kích hoạt:
 #   parent_comm        tên tiến trình cha (tối đa 15 ký tự, như trong /proc)
+#   ancestor_comm      một trong vài đời cha có tên này
+#   exclude_parent_comm trừ khi cha có tên này (chỉ cho luật alert)
 #   exe_name           tên file chạy
 #   exe_prefix         đường dẫn file chạy bắt đầu bằng
 #   exclude_exe_prefix trừ các đường dẫn này (danh sách cho phép)
@@ -45,6 +47,9 @@ attack = "T1105"
 severity = "medium"
 action = "alert"
 exe_prefix = ["/tmp/", "/var/tmp/", "/dev/shm/"]
+# Công cụ build chạy file trong /tmp là chuyện thường (build-script của cargo).
+# Đo trên tải thật: thiếu dòng này thì cargo build gây báo nhầm.
+exclude_parent_comm = ["cargo", "make", "ninja", "cmake", "go", "rustc", "gcc", "cc", "ld"]
 
 [[shield]]
 name = "deleted-binary-running"
@@ -82,6 +87,25 @@ severity = "high"
 action = "kill"
 parent_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
 exe_name = ["nc", "ncat", "socat", "netcat"]
+
+[[shield]]
+name = "web-server-shell-escape"
+description = "Web server gọi công cụ có lối thoát ra shell (kiểu GTFOBins): awk, find, xargs, vim... Web server không có lý do gọi chúng."
+attack = "T1059.004"
+severity = "high"
+action = "kill"
+# Không có env: script CGI viết shebang #!/usr/bin/env sẽ bị diệt nhầm.
+parent_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["awk", "gawk", "mawk", "nawk", "find", "xargs", "script", "expect", "vi", "vim", "ed", "less", "more", "man", "gdb"]
+
+[[shield]]
+name = "web-descendant-shell"
+description = "Shell có web server trong các đời cha (vd nginx -> awk -> sh). Chỉ báo: ứng dụng CGI hợp lệ cũng có thể tạo chuỗi như vậy."
+attack = "T1505.003"
+severity = "high"
+action = "alert"
+ancestor_comm = ["nginx", "apache2", "httpd", "php-fpm", "lighttpd", "caddy", "fakeweb"]
+exe_name = ["sh", "bash", "dash", "zsh", "ash", "busybox"]
 
 [[shield]]
 name = "kernel-module-load"

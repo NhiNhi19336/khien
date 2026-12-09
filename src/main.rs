@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use khien::{detonate, execgate, guard, honeypot, honeytoken, rules, scanner, shield, sim, tripwire};
+use khien::{baseline, detonate, execgate, guard, honeypot, honeytoken, rules, scanner, shield, sim, tripwire, vault};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -66,6 +66,16 @@ enum Cmd {
         #[command(subcommand)]
         action: HoneyAction,
     },
+    /// Học thói quen exec của máy, rồi báo cặp cha -> con chưa từng thấy.
+    Baseline {
+        #[command(subcommand)]
+        action: BaselineAction,
+    },
+    /// Kho khóa: tạo khóa (có hậu lượng tử), ký, niêm phong, canh file khóa.
+    Vault {
+        #[command(subcommand)]
+        action: VaultAction,
+    },
     /// Chạy máy bẫy (honeypot): dịch vụ giả, ghi lại kẻ gõ cửa.
     Honeypot {
         #[arg(long, default_value = "127.0.0.1:2222")]
@@ -108,6 +118,99 @@ enum Cmd {
     /// Dùng nội bộ cho mẫu web-shell.
     #[command(name = "__fakeweb", hide = true)]
     Fakeweb { secs: u64 },
+}
+
+#[derive(Subcommand)]
+enum BaselineAction {
+    /// Ghi lại mọi exec trên mount trong một thời gian bình thường.
+    Learn {
+        mount: PathBuf,
+        #[arg(long, default_value_t = 3600)]
+        secs: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// So mọi exec với mô hình đã học, báo cặp lạ (chỉ báo, không chặn).
+    Watch {
+        mount: PathBuf,
+        #[arg(long)]
+        model: PathBuf,
+        /// Báo cả cha chưa từng thấy lúc học.
+        #[arg(long)]
+        strict: bool,
+        #[arg(long, default_value_t = baseline::DEFAULT_MAX_CHILDREN)]
+        max_children: usize,
+        /// Chỉ canh các dịch vụ này (tên tiến trình, phân cách bằng dấu phẩy).
+        /// Khuyên dùng: học thói quen cả máy thì ồn, của từng dịch vụ thì chính xác.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        #[arg(long)]
+        secs: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum VaultAction {
+    /// Tạo kho mới (thư mục 0700, kèm mồi nhử).
+    Init { dir: PathBuf },
+    /// Tạo khóa: ed25519, ml-dsa-65, hybrid-sign, hybrid-kem.
+    Keygen {
+        dir: PathBuf,
+        name: String,
+        #[arg(long, default_value = "hybrid-sign")]
+        alg: String,
+        /// Lưu seed không mã hóa (chỉ dựa vào quyền file và guard).
+        #[arg(long)]
+        plain: bool,
+        #[arg(long)]
+        pass_file: Option<PathBuf>,
+    },
+    /// Liệt kê khóa trong kho.
+    List { dir: PathBuf },
+    /// Ký file; ghi chữ ký ra <file>.sig hoặc --out.
+    Sign {
+        dir: PathBuf,
+        name: String,
+        file: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        pass_file: Option<PathBuf>,
+    },
+    /// Xác minh chữ ký bằng file khóa công khai (.pub).
+    Verify {
+        public: PathBuf,
+        file: PathBuf,
+        #[arg(long)]
+        sig: Option<PathBuf>,
+    },
+    /// Niêm phong file cho người giữ khóa hybrid-kem (chỉ cần .pub).
+    Seal { public: PathBuf, input: PathBuf, output: PathBuf },
+    /// Mở file đã niêm phong bằng khóa hybrid-kem trong kho.
+    Open {
+        dir: PathBuf,
+        name: String,
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        pass_file: Option<PathBuf>,
+    },
+    /// Canh kho: chỉ chương trình được phép mới mở được khóa; đọc mồi là bị chặn.
+    Guard {
+        dir: PathBuf,
+        /// Thêm chương trình được mở khóa (khien luôn được).
+        #[arg(long)]
+        allow: Vec<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        /// Diệt tiến trình đọc mồi.
+        #[arg(long)]
+        kill_on_decoy: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -185,6 +288,27 @@ fn main() -> Result<()> {
             sim::run_cli(&techniques, &lab, secs)?;
         }
 
+        Cmd::Vault { action } => run_vault(action)?,
+
+        Cmd::Baseline { action } => {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            match action {
+                BaselineAction::Learn { mount, secs, out } => {
+                    eprintln!("khien baseline: học trên mount {} trong {secs} giây", execgate::mount_of(&mount).display());
+                    let m = baseline::learn(&execgate::mount_of(&mount), secs, &stop)?;
+                    m.save(&out)?;
+                    println!("đã học {} lần exec, {} chương trình cha; lưu {}", m.execs, m.pairs.len(), out.display());
+                }
+                BaselineAction::Watch { mount, model, strict, max_children, only, secs, json } => {
+                    let m = baseline::Model::load(&model)?;
+                    eprintln!("khien baseline: canh theo mô hình {} ({} cha)", model.display(), m.pairs.len());
+                    baseline::watch(&execgate::mount_of(&mount), &m, max_children, strict, &only, secs, &stop, |a| {
+                        baseline::print_anomaly(&a, json)
+                    })?;
+                }
+            }
+        }
+
         Cmd::Honeytoken { action } => match action {
             HoneyAction::Plant { dir } => {
                 let decoys = honeytoken::plant(&dir, honeytoken::KINDS)?;
@@ -213,13 +337,19 @@ fn main() -> Result<()> {
                 mount.display(),
                 if dry_run { " (chế độ thử)" } else { "" }
             );
-            execgate::run(&mount, rules, dry_run, &stats, |p, denied| {
-                if let Some(rule) = denied {
+            execgate::run(&mount, rules, dry_run, &stats, |p, rule| {
+                if let Some(rule) = rule {
+                    let tag = match (rule.action, dry_run) {
+                        (rules::Action::Kill, false) => "CHẶN",
+                        (rules::Action::Kill, true) => "SẼ CHẶN",
+                        _ => "BÁO",
+                    };
                     println!(
-                        "[CHẶN] exec {} (parent={}) vi phạm {}",
+                        "[{tag}] exec {} (parent={}) {} {}",
                         p.exe.as_deref().unwrap_or("?"),
                         p.parent_comm,
-                        rule
+                        if tag == "BÁO" { "khớp" } else { "vi phạm" },
+                        rule.name
                     );
                 }
             })?;
@@ -268,6 +398,87 @@ fn main() -> Result<()> {
                     r.attack.as_deref().unwrap_or("-")
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+fn run_vault(action: VaultAction) -> Result<()> {
+    use anyhow::{bail, ensure};
+    use std::fs;
+    match action {
+        VaultAction::Init { dir } => {
+            vault::Vault::init(&dir)?;
+            println!("đã tạo kho {} (kèm mồi nhử)", dir.display());
+            eprintln!("canh bằng: khien vault guard {}", dir.display());
+        }
+        VaultAction::Keygen { dir, name, alg, plain, pass_file } => {
+            let v = vault::Vault::open(&dir)?;
+            let alg = vault::Alg::parse(&alg)?;
+            let pass = vault::read_pass(pass_file.as_deref())?;
+            ensure!(
+                pass.is_some() || plain,
+                "cần mật khẩu để mã hóa khóa (KHIEN_VAULT_PASS hoặc --pass-file); hoặc --plain nếu chấp nhận lưu trần"
+            );
+            let p = v.keygen(&name, alg, pass.as_deref().map(|p| &p[..]))?;
+            println!(
+                "đã tạo khóa {name} ({}{}{}), công khai: {}",
+                alg.name(),
+                if alg.is_post_quantum() { ", hậu lượng tử" } else { "" },
+                if pass.is_some() { ", mã hóa" } else { ", KHÔNG mã hóa" },
+                p.display()
+            );
+        }
+        VaultAction::List { dir } => {
+            let m = vault::Vault::open(&dir)?.manifest()?;
+            for k in &m.key {
+                println!("{:<20} {:<12} {}", k.name, k.alg, if k.encrypted { "mã hóa" } else { "trần" });
+            }
+            eprintln!("{} khóa, {} mồi", m.key.len(), m.decoy.len());
+        }
+        VaultAction::Sign { dir, name, file, out, pass_file } => {
+            let v = vault::Vault::open(&dir)?;
+            let pass = vault::read_pass(pass_file.as_deref())?;
+            let sig = v.sign_file(&name, &file, pass.as_deref().map(|p| &p[..]))?;
+            let out = out.unwrap_or_else(|| PathBuf::from(format!("{}.sig", file.display())));
+            fs::write(&out, sig)?;
+            println!("đã ký: {}", out.display());
+        }
+        VaultAction::Verify { public, file, sig } => {
+            let (alg, pk) = vault::decode_public(&fs::read_to_string(&public)?)?;
+            let sig = sig.unwrap_or_else(|| PathBuf::from(format!("{}.sig", file.display())));
+            let (salg, s) = vault::decode_sig(&fs::read_to_string(&sig)?)?;
+            ensure!(alg == salg, "khóa {} nhưng chữ ký {}", alg.name(), salg.name());
+            if vault::verify(alg, &pk, &fs::read(&file)?, &s) {
+                println!("HỢP LỆ ({})", alg.name());
+            } else {
+                println!("KHÔNG HỢP LỆ");
+                std::process::exit(1);
+            }
+        }
+        VaultAction::Seal { public, input, output } => {
+            let (alg, pk) = vault::decode_public(&fs::read_to_string(&public)?)?;
+            if alg != vault::Alg::HybridKem {
+                bail!("cần khóa hybrid-kem để niêm phong, đây là {}", alg.name());
+            }
+            fs::write(&output, vault::seal(&pk, &fs::read(&input)?)?)?;
+            println!("đã niêm phong: {}", output.display());
+        }
+        VaultAction::Open { dir, name, input, output, pass_file } => {
+            let v = vault::Vault::open(&dir)?;
+            let pass = vault::read_pass(pass_file.as_deref())?;
+            let plain = v.unseal_file(&name, &fs::read(&input)?, pass.as_deref().map(|p| &p[..]))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&output)?;
+            std::io::Write::write_all(&mut f, &plain)?;
+            println!("đã mở: {}", output.display());
+        }
+        VaultAction::Guard { dir, allow, dry_run, kill_on_decoy, json } => {
+            let v = vault::Vault::open(&dir)?;
+            let cfg = vault::GuardConfig { allow, dry_run, kill_on_decoy };
+            eprintln!("khien vault guard: canh {}{}", dir.display(), if dry_run { " (chế độ thử)" } else { "" });
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            vault::guard(&v, &cfg, &stop, |a| vault::print_access(a, json))?;
         }
     }
     Ok(())

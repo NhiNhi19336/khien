@@ -13,7 +13,13 @@ pub struct ProcInfo {
     pub exe_deleted: bool,
     pub cmdline: String,
     pub parent_comm: String,
+    /// comm của các đời cha, gần nhất trước (cha, ông, ...), tối đa ANCESTOR_DEPTH.
+    pub ancestors: Vec<String>,
 }
+
+/// Số đời cha đọc lên. Đủ cho chuỗi web server -> công cụ -> shell, mà
+/// không phải đi tới tận init với mọi tiến trình.
+pub const ANCESTOR_DEPTH: usize = 6;
 
 impl ProcInfo {
     pub fn exe_name(&self) -> Option<&str> {
@@ -72,8 +78,23 @@ pub fn read(pid: i32) -> Option<ProcInfo> {
                 .join(" ")
         })
         .unwrap_or_default();
-    let parent_comm = stat(ppid).map(|(c, _, _)| c).unwrap_or_default();
-    Some(ProcInfo { pid, ppid, comm, exe, exe_deleted, cmdline, parent_comm })
+    let ancestors = ancestors(ppid);
+    let parent_comm = ancestors.first().cloned().unwrap_or_default();
+    Some(ProcInfo { pid, ppid, comm, exe, exe_deleted, cmdline, parent_comm, ancestors })
+}
+
+/// comm của `pid` và các đời cha của nó, dừng ở init hoặc khi tiến trình mất.
+pub fn ancestors(mut pid: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    while pid > 0 && out.len() < ANCESTOR_DEPTH {
+        let Some((comm, ppid, _)) = stat(pid) else { break };
+        out.push(comm);
+        if pid == 1 {
+            break;
+        }
+        pid = ppid;
+    }
+    out
 }
 
 #[cfg(test)]

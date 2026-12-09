@@ -1,5 +1,5 @@
 //! Bảng điểm tổng cho các lớp nâng cao: detonation, honeytoken, honeypot,
-//! execgate. Chạy thật từng lớp end-to-end rồi kết luận đạt/không.
+//! execgate, vault. Chạy thật từng lớp end-to-end rồi kết luận đạt/không.
 //!
 //! execgate cần quyền root và một mount tmpfs riêng; không có thì bỏ qua và
 //! ghi rõ lý do, không tính là trượt.
@@ -7,7 +7,7 @@
 use anyhow::Result;
 use khien::rules::Action;
 use khien::scanner::Scanner;
-use khien::{detonate, execgate, honeypot, honeytoken, rules, sim};
+use khien::{detonate, execgate, honeypot, honeytoken, rules, sim, vault};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -147,6 +147,59 @@ fn execgate_layer(lines: &mut Vec<Line>) -> Result<()> {
     Ok(())
 }
 
+/// Kho khóa có guard: kẻ lạ đọc khóa (trực tiếp hay qua hardlink) và đọc mồi
+/// phải bị chặn kèm danh tính; chính khien vẫn dùng được khóa.
+fn vault_layer(lines: &mut Vec<Line>) -> Result<()> {
+    if unsafe { libc::geteuid() } != 0 {
+        lines.push(Line { layer: "vault", detail: "bỏ qua: cần root cho fanotify".into(), pass: None });
+        return Ok(());
+    }
+    let base = std::env::temp_dir().join(format!("khien-rt-vault-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join("kho");
+    let v = vault::Vault::init(&dir)?;
+    v.keygen("k", vault::Alg::HybridKem, None)?;
+    let sec = v.secret_path("k");
+    let decoy = dir.join(&v.manifest()?.decoy[0].file);
+    let link = base.join("lien-ket");
+    std::fs::hard_link(&sec, &link)?;
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<vault::Access>::new()));
+    let (s2, seen2, dir2) = (stop.clone(), seen.clone(), dir.clone());
+    let g = thread::spawn(move || {
+        let v = vault::Vault { dir: dir2 };
+        let cfg = vault::GuardConfig { allow: vec![], dry_run: false, kill_on_decoy: false };
+        let _ = vault::guard(&v, &cfg, &s2, |a| seen2.lock().unwrap().push(a.clone()));
+    });
+    thread::sleep(Duration::from_millis(300));
+
+    let read_ok = |p: &Path| Command::new("cat").arg(p).output().map(|o| o.status.success()).unwrap_or(true);
+    let direct = read_ok(&sec);
+    let via_link = read_ok(&link);
+    let bait = read_ok(&decoy);
+    // Chính tiến trình này (khien) dùng khóa: phải được.
+    let own = v.load_secret("k", None).is_ok();
+    thread::sleep(Duration::from_millis(100));
+    stop.store(true, Ordering::Relaxed);
+    let _ = g.join();
+    std::fs::remove_dir_all(&base).ok();
+
+    let seen = seen.lock().unwrap();
+    let named = seen.iter().filter(|a| a.process.as_ref().and_then(|p| p.exe.as_deref()).is_some_and(|e| e.ends_with("/cat"))).count();
+    let pass = !direct && !via_link && !bait && own && named >= 3;
+    lines.push(Line {
+        layer: "vault",
+        detail: if pass {
+            format!("chặn đọc khóa, đọc qua hardlink, đọc mồi; {named} lần có đủ danh tính; khien vẫn dùng được khóa")
+        } else {
+            format!("trực tiếp lọt={direct} hardlink lọt={via_link} mồi lọt={bait} khien dùng được={own} danh tính={named}")
+        },
+        pass: Some(pass),
+    });
+    Ok(())
+}
+
 fn main() -> Result<()> {
     sim::intercept_subprocess();
     println!("\n=== BẢNG ĐIỂM LỚP NÂNG CAO ===\n");
@@ -164,6 +217,9 @@ fn main() -> Result<()> {
     }
     if let Err(e) = execgate_layer(&mut lines) {
         lines.push(Line { layer: "execgate", detail: format!("lỗi: {e}"), pass: Some(false) });
+    }
+    if let Err(e) = vault_layer(&mut lines) {
+        lines.push(Line { layer: "vault", detail: format!("lỗi: {e}"), pass: Some(false) });
     }
 
     for l in &lines {
