@@ -141,7 +141,7 @@ pub fn learn(mount: &Path, secs: u64, stop: &AtomicBool) -> Result<Model> {
 
 impl Model {
     pub fn load(p: &Path) -> Result<Self> {
-        serde_json::from_slice(&std::fs::read(p)?).context("mô hình baseline hỏng")
+        serde_json::from_slice(&std::fs::read(crate::trust::checked(p)?)?).context("mô hình baseline hỏng")
     }
 
     pub fn save(&self, p: &Path) -> Result<()> {

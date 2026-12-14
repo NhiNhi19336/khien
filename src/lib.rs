@@ -15,4 +15,5 @@ pub mod secretguard;
 pub mod shield;
 pub mod sim;
 pub mod tripwire;
+pub mod trust;
 pub mod vault;

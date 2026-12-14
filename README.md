@@ -40,6 +40,12 @@ sudo khien setup --config /etc/khien/khien.toml       # đặt mồi, kiểm tra
 sudo khien guard --config /etc/khien/khien.toml       # hoặc cài khien.service
 ```
 
+Chạy bằng root, khien từ chối nạp cấu hình, file luật ngoài hay mô hình
+baseline nếu file đó (hoặc một thư mục cha) không thuộc root hay nhóm/người
+khác ghi được. Ai sửa được file đó là tự thêm mình vào danh sách cho phép, nên
+thiếu điều kiện này thì khien dừng hẳn, không chạy tạm. `/etc/khien` cài như
+trên là đạt.
+
 Mẫu cấu hình để `dry_run = true` (chỉ báo). Chạy vài ngày, xem không có gì
 hợp lệ bị báo, rồi đổi thành `false` để chặn thật.
 
@@ -172,6 +178,7 @@ Cần Rust 1.75+. Biên dịch và chạy bộ chấm điểm:
 
 ```
 cargo test --release
+cargo clippy --release --all-targets -- -D warnings
 cargo run --release --bin khien-bench
 ```
 
@@ -255,6 +262,9 @@ Tổng: phát hiện 8/8 mẫu độc, báo nhầm 0/2 mẫu sạch, chặn 3/3 
 Cả hai bộ chấm điểm thoát với mã khác 0 nếu có mục không đạt — dùng được trong
 CI. (honeytoken ở chế độ thông báo có thể không kịp lấy pid của tiến trình sống
 rất ngắn; chế độ `--block` giữ tiến trình lại nên lấy được.)
+
+`.github/workflows/ci.yml` chạy clippy, `cargo test`, `khien-bench` và
+`khien-redteam` (bằng sudo) mỗi lần đẩy code.
 
 ## Kết quả đo trên dữ liệu thật
 

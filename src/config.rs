@@ -137,7 +137,7 @@ fn default_max_children() -> usize {
 
 impl Config {
     pub fn load(p: &Path) -> Result<Self> {
-        let s = fs::read_to_string(p).with_context(|| format!("đọc {}", p.display()))?;
+        let s = fs::read_to_string(crate::trust::checked(p)?).with_context(|| format!("đọc {}", p.display()))?;
         let c: Config = toml::from_str(&s).with_context(|| format!("cú pháp {}", p.display()))?;
         c.validate()?;
         Ok(c)

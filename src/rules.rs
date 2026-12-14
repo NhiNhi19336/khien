@@ -231,7 +231,7 @@ impl ShieldSet {
 
 fn read_or_default(path: Option<&Path>, default: &str) -> Result<String> {
     match path {
-        Some(p) => fs::read_to_string(p).with_context(|| format!("không đọc được {}", p.display())),
+        Some(p) => fs::read_to_string(crate::trust::checked(p)?).with_context(|| format!("không đọc được {}", p.display())),
         None => Ok(default.to_owned()),
     }
 }
