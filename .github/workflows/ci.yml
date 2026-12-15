@@ -23,3 +23,9 @@ jobs:
         with:
           name: khien-linux-x86_64
           path: target/x86_64-unknown-linux-musl/release/khien
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --bin khien
+      - run: sudo deploy/thu-systemd.sh
