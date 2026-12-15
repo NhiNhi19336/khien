@@ -31,6 +31,9 @@ Không trưng dụng: không chiếm mã độc, không tự lan, không phản 
 root, hay `ssh-keygen` bị tiêm `LD_PRELOAD` — bị chặn ngay lúc mở, kèm pid và
 dòng lệnh của kẻ đọc. Có thêm mồi (khóa giả) ở chỗ kẻ trộm hay lục.
 
+Không muốn tự biên dịch: mỗi lần CI chạy có sẵn `khien-linux-x86_64` trong mục
+Artifacts, là nhị phân tĩnh chạy trên mọi Linux x86-64; bỏ bước build ở dưới.
+
 ```
 cargo build --release
 sudo install -m 0755 target/release/khien /usr/local/bin/khien
@@ -187,7 +190,9 @@ với chúng mọi cặp mới đều báo. Chỉ báo, không chặn.
 - **Sổ trực**: mọi sự kiện ghi vào `state_dir/events.jsonl` (chỉ root đọc).
   `sudo khien report` tóm tắt 24 giờ qua.
 
-`patrol` và `report` có `--json` để công cụ khác, kể cả trợ lý AI, đọc được.
+`patrol` và `report` có `--json` để công cụ khác đọc được. `khien mcp` mở
+máy chủ MCP chỉ đọc để trợ lý AI hỏi khien (vd `claude mcp add khien -- sudo
+khien mcp`): có `khien_report` và `khien_patrol`, không có công cụ chặn hay diệt.
 
 ## Chạy
 

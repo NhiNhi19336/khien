@@ -12,5 +12,6 @@
 ## Asking khien (read-only, JSON on stdout)
 - `sudo khien report --json [--hours 24]`: guard state, event counts per layer, latest events.
 - `sudo khien patrol --json --no-save`: what changed on the host since the last patrol; `--no-save` keeps the baseline for guard.
-- Both take `--config` or `--state-dir` (default from /etc/khien/khien.toml). Event log: `<state_dir>/events.jsonl`.
+- Or as MCP tools: `claude mcp add khien -- sudo khien mcp` gives `khien_report`, `khien_patrol`.
+- All take `--config` or `--state-dir` (default from /etc/khien/khien.toml). Event log: `<state_dir>/events.jsonl`.
 - Report what khien says; don't act on it (kill, ban, delete) without the user's yes.

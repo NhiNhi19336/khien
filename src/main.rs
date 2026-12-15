@@ -144,6 +144,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Máy chủ MCP qua stdio cho trợ lý AI: chỉ đọc (report, patrol không lưu mốc).
+    Mcp {
+        #[command(flatten)]
+        at: StateAt,
+    },
     /// Liệt kê luật đang nạp.
     Rules,
     /// Dùng nội bộ cho mẫu web-shell.
@@ -459,6 +464,8 @@ fn main() -> Result<()> {
                 journal::print_report(&r);
             }
         }
+
+        Cmd::Mcp { at } => khien::mcp::serve(at.dir()?)?,
 
         Cmd::Rules => {
             let sigs = rules::load_signatures(sig_path)?;

@@ -9,6 +9,7 @@ pub mod guard;
 pub mod honeypot;
 pub mod honeytoken;
 pub mod journal;
+pub mod mcp;
 pub mod patrol;
 pub mod proc;
 pub mod rules;
