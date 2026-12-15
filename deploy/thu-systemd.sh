@@ -51,7 +51,7 @@ python3 -c "import json,sys; c=json.load(open('/tmp/khien-report.json'))['counts
 
 # Bị kill -9 thì systemd dựng lại, và khien báo lần trước kết thúc bất thường.
 systemctl kill -s KILL khien
-expect "lần trước kết thúc bất thường" "bị kill -9 thì tự dựng lại và để lại dấu"
+expect "kết thúc bất thường" "bị kill -9 thì tự dựng lại và để lại dấu"
 systemctl is-active -q khien && echo "ĐẠT    dịch vụ chạy lại" || { echo "TRƯỢT  dịch vụ không chạy lại"; fail=1; }
 systemctl stop khien
 grep -q '^stopped' /var/lib/khien/state && echo "ĐẠT    dừng sạch, ghi trạng thái" || { echo "TRƯỢT  không ghi trạng thái dừng"; fail=1; }

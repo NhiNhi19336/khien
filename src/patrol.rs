@@ -21,7 +21,12 @@ pub struct Change {
 }
 
 const SNAP: &str = "patrol.json";
-const SUID_DIRS: &[&str] = &["/usr", "/bin", "/sbin", "/opt", "/tmp", "/var/tmp", "/dev/shm"];
+// (thư mục, độ sâu). Không quét cả /usr: máy nhiều bộ công cụ có hàng triệu
+// file, một vòng tuần tra mất cả phút và đầy bộ nhớ đệm của dịch vụ.
+const SUID_DIRS: &[(&str, usize)] = &[
+    ("/usr/bin", 1), ("/usr/sbin", 1), ("/bin", 1), ("/sbin", 1), ("/usr/lib", 3), ("/usr/libexec", 3),
+    ("/usr/local", 3), ("/opt", 3), ("/tmp", 4), ("/var/tmp", 4), ("/dev/shm", 4),
+];
 const FILE_DIRS: &[&str] = &[
     "/etc/crontab", "/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly",
     "/var/spool/cron", "/etc/systemd/system", "/etc/ld.so.preload", "/etc/rc.local", "/etc/sudoers", "/etc/sudoers.d",
@@ -37,9 +42,9 @@ pub fn snapshot() -> Snapshot {
     let mut s = Snapshot::new();
     ports(&mut s);
     accounts(&mut s);
-    for root in SUID_DIRS {
+    for &(root, depth) in SUID_DIRS {
         // Không đi theo symlink và không sang hệ tập tin khác (/bin thường trỏ về /usr/bin).
-        for e in WalkDir::new(root).follow_root_links(false).same_file_system(true).into_iter().flatten() {
+        for e in WalkDir::new(root).max_depth(depth).follow_root_links(false).same_file_system(true).into_iter().flatten() {
             if let Ok(m) = e.metadata() {
                 if m.is_file() && crate::proc::is_setid(&m) {
                     s.insert(format!("suid {}", e.path().display()), format!("{:o} uid={} {}B", m.mode() & 0o7777, m.uid(), m.len()));
