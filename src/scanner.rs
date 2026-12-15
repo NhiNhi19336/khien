@@ -250,7 +250,7 @@ pub fn elf_exec_ranges(d: &[u8]) -> Option<Vec<std::ops::Range<usize>>> {
     Some(merged)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

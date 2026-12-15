@@ -211,13 +211,6 @@ pub fn write_file(t: Technique, lab: &Path) -> Result<PathBuf> {
 
 // ---------- lớp hành vi ----------
 
-/// Mẫu tiến trình là bản sao của chính nhị phân đang chạy, gọi với cờ
-/// `__sleep`. Không chép `/bin/sleep`: trên máy dùng coreutils dạng một nhị
-/// phân nhiều lệnh (uutils), bản sao mang tên khác sẽ từ chối chạy.
-fn payload_bin() -> Result<std::path::PathBuf> {
-    std::env::current_exe().context("không tìm thấy nhị phân đang chạy")
-}
-
 pub fn spawn(t: Technique, lab: &Path, secs: u64) -> Result<Child> {
     let secs_s = secs.to_string();
     let child = match t {
@@ -230,7 +223,9 @@ pub fn spawn(t: Technique, lab: &Path, secs: u64) -> Result<Child> {
         }
         Technique::TmpExec => {
             let dst = lab.join("sleeper");
-            fs::copy(payload_bin()?, &dst)?;
+            // Chép chính mình (chạy với cờ __sleep), không chép /bin/sleep: bản
+            // sao đổi tên của coreutils dạng một nhị phân (uutils) từ chối chạy.
+            fs::copy(std::env::current_exe()?, &dst)?;
             fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
             Command::new(&dst).args([SLEEP_FLAG, &secs_s]).spawn()?
         }
@@ -241,7 +236,7 @@ pub fn spawn(t: Technique, lab: &Path, secs: u64) -> Result<Child> {
 
 /// Nạp mẫu vào memfd rồi chạy từ đó: tiến trình không có file trên đĩa.
 fn spawn_memfd(secs: &str) -> Result<Child> {
-    let bin = fs::read(payload_bin()?)?;
+    let bin = fs::read(std::env::current_exe()?)?;
     let name = CString::new("ghost").expect("không có byte 0");
     let fd = unsafe { libc::memfd_create(name.as_ptr(), 0) };
     if fd < 0 {

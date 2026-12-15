@@ -40,11 +40,9 @@ sudo khien setup --config /etc/khien/khien.toml       # đặt mồi, kiểm tra
 sudo khien guard --config /etc/khien/khien.toml       # hoặc cài khien.service
 ```
 
-Chạy bằng root, khien từ chối nạp cấu hình, file luật ngoài hay mô hình
-baseline nếu file đó (hoặc một thư mục cha) không thuộc root hay nhóm/người
-khác ghi được. Ai sửa được file đó là tự thêm mình vào danh sách cho phép, nên
-thiếu điều kiện này thì khien dừng hẳn, không chạy tạm. `/etc/khien` cài như
-trên là đạt.
+Chạy bằng root, khien từ chối nạp file điều khiển nó (cấu hình, luật, mô hình
+baseline, mốc tuần tra) nếu file hay thư mục cha không thuộc root hoặc người
+khác ghi được: ai sửa được file đó là tự cho phép mình. Cài như trên là đạt.
 
 Mẫu cấu hình để `dry_run = true` (chỉ báo). Chạy vài ngày, xem không có gì
 hợp lệ bị báo, rồi đổi thành `false` để chặn thật.
@@ -172,6 +170,25 @@ loại con trở lên (shell, make…) bị coi là đa dạng và bỏ qua ở 
 `--strict` tắt bước này. `--only nginx,backupd` chỉ xét các dịch vụ được kê, và
 với chúng mọi cặp mới đều báo. Chỉ báo, không chặn.
 
+### Gác cửa: tuần tra, canh SSH, chuông báo, sổ trực
+
+`guard` còn bốn việc của người gác, bật trong cấu hình (mẫu: `deploy/khien.toml`):
+
+- **Tuần tra** (mặc định bật, 15 phút một lần): chụp cổng đang nghe kèm chương
+  trình giữ cổng, file SUID, tài khoản, nhóm quản trị, khóa SSH, cron, unit
+  systemd, ld.so.preload, module kernel; báo chỗ mới, mất, đổi so với lần trước.
+  Chạy tay: `sudo khien patrol` (`--no-save` để chỉ xem).
+- **Canh SSH** (`[sshguard]`): IP sai mật khẩu quá N lần trong cửa sổ thì báo.
+  `block = true` và tắt `dry_run` thì chặn bằng nftables, tự gỡ sau `ban_s`
+  giây. Máy mình và dải trong `allow` không bao giờ bị chặn; không dựng được
+  bảng nft thì chỉ báo.
+- **Chuông báo** (`[notify]`): mỗi sự kiện là một dòng JSON đưa vào stdin của
+  lệnh bạn đặt (vd curl gửi Telegram), tối đa `max_per_hour` tin mỗi giờ.
+- **Sổ trực**: mọi sự kiện ghi vào `state_dir/events.jsonl` (chỉ root đọc).
+  `sudo khien report` tóm tắt 24 giờ qua.
+
+`patrol` và `report` có `--json` để công cụ khác, kể cả trợ lý AI, đọc được.
+
 ## Chạy
 
 Cần Rust 1.75+. Biên dịch và chạy bộ chấm điểm:
@@ -262,9 +279,6 @@ Tổng: phát hiện 8/8 mẫu độc, báo nhầm 0/2 mẫu sạch, chặn 3/3 
 Cả hai bộ chấm điểm thoát với mã khác 0 nếu có mục không đạt — dùng được trong
 CI. (honeytoken ở chế độ thông báo có thể không kịp lấy pid của tiến trình sống
 rất ngắn; chế độ `--block` giữ tiến trình lại nên lấy được.)
-
-`.github/workflows/ci.yml` chạy clippy, `cargo test`, `khien-bench` và
-`khien-redteam` (bằng sudo) mỗi lần đẩy code.
 
 ## Kết quả đo trên dữ liệu thật
 

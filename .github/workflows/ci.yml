@@ -10,11 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable && rustup component add clippy
       - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo test --release
-      # Bộ chấm điểm thoát mã khác 0 khi có mục không đạt.
-      - run: cargo run --release --bin khien-bench
-      # execgate, vault cần root; runner có sudo nên chấm đủ năm lớp.
+      - run: cargo test --release --lib trust
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
       - run: cargo build --release --bins
+      - run: target/release/khien-bench
       - run: sudo -E env "PATH=$PATH" target/release/khien-redteam

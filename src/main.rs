@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use khien::{baseline, detonate, execgate, guard, honeypot, honeytoken, rules, scanner, shield, sim, tripwire, vault};
+use khien::{baseline, detonate, execgate, guard, honeypot, honeytoken, journal, patrol, rules, scanner, shield, sim, tripwire, vault};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -122,11 +122,56 @@ enum Cmd {
         #[arg(long, default_value = "/etc/khien/khien.toml")]
         config: PathBuf,
     },
+    /// Tuần tra một lần: so trạng thái máy với lần trước, báo chỗ mới, mất, đổi.
+    Patrol {
+        #[command(flatten)]
+        at: StateAt,
+        /// Chỉ xem, không lưu làm mốc mới (để guard vẫn thấy chỗ đổi).
+        #[arg(long)]
+        no_save: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sổ trực: trạng thái guard và sự kiện trong N giờ qua.
+    Report {
+        #[command(flatten)]
+        at: StateAt,
+        #[arg(long, default_value_t = 24)]
+        hours: u64,
+        /// Số sự kiện mới nhất in kèm.
+        #[arg(long, default_value_t = 10)]
+        recent: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Liệt kê luật đang nạp.
     Rules,
     /// Dùng nội bộ cho mẫu web-shell.
     #[command(name = "__fakeweb", hide = true)]
     Fakeweb { secs: u64 },
+}
+
+/// Thư mục trạng thái: lấy từ --state-dir, hoặc từ cấu hình
+/// (mặc định /etc/khien/khien.toml nếu có).
+#[derive(clap::Args)]
+struct StateAt {
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+}
+
+impl StateAt {
+    fn dir(self) -> Result<PathBuf> {
+        if let Some(d) = self.state_dir {
+            return Ok(d);
+        }
+        let p = self.config.or_else(|| Some(PathBuf::from("/etc/khien/khien.toml")).filter(|p| p.exists()));
+        Ok(match p {
+            Some(p) => khien::config::Config::load(&p)?.state_dir,
+            None => khien::config::Config::default().state_dir,
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -389,6 +434,29 @@ fn main() -> Result<()> {
             let cfg = khien::config::Config::load(&config)?;
             for line in khien::config::setup(&cfg)? {
                 println!("{line}");
+            }
+        }
+
+        Cmd::Patrol { at, no_save, json } => {
+            let changes = patrol::check(&at.dir()?, !no_save)?;
+            if json {
+                println!("{}", serde_json::json!({ "no_baseline": changes.is_none(), "changes": changes.unwrap_or_default() }));
+            } else {
+                match changes {
+                    None if no_save => println!("Chưa có mốc; chạy không --no-save để lập mốc."),
+                    None => println!("Đã lập mốc; lần chạy sau báo chỗ đổi."),
+                    Some(c) if c.is_empty() => println!("Không có gì đổi."),
+                    Some(c) => c.iter().for_each(patrol::print_change),
+                }
+            }
+        }
+
+        Cmd::Report { at, hours, recent, json } => {
+            let r = journal::report(&at.dir()?, hours, recent);
+            if json {
+                println!("{r}");
+            } else {
+                journal::print_report(&r);
             }
         }
 

@@ -73,3 +73,25 @@ name = ".env"
 # [baseline]
 # model = "/var/lib/khien/baseline.json"
 # only = ["nginx"]
+
+# Tuần tra: so trạng thái máy với lần trước, báo chỗ đổi. Chỉ đọc.
+[patrol]
+enabled = true
+interval_s = 900
+
+# Canh SSH. Để block = false cho tới khi allow có IP/dải bạn hay đăng nhập từ,
+# kẻo tự khóa mình ngoài cửa. Bản ghi log nằm ở /var/log/auth.log thì đổi
+# source thành ["tail", "-F", "-n", "0", "/var/log/auth.log"].
+[sshguard]
+max_failures = 5
+window_s = 600
+block = false
+ban_s = 3600
+allow = ["192.168.1.0/24"]
+
+# Chuông báo qua Telegram: điền TOKEN và CHAT_ID. File này giữ token nên phải
+# để quyền 0600 như khi cài.
+# [notify]
+# cmd = ["/usr/bin/curl", "-s", "-m", "10", "--data-urlencode", "text@-",
+#        "https://api.telegram.org/botTOKEN/sendMessage?chat_id=CHAT_ID"]
+# max_per_hour = 30

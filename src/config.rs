@@ -21,6 +21,9 @@ pub struct Config {
     pub tripwire: TripwireCfg,
     pub secrets: SecretsCfg,
     pub baseline: Option<BaselineCfg>,
+    pub patrol: PatrolCfg,
+    pub notify: Option<NotifyCfg>,
+    pub sshguard: Option<SshguardCfg>,
 }
 
 impl Default for Config {
@@ -34,6 +37,9 @@ impl Default for Config {
             tripwire: TripwireCfg::default(),
             secrets: SecretsCfg::default(),
             baseline: None,
+            patrol: PatrolCfg::default(),
+            notify: None,
+            sshguard: None,
         }
     }
 }
@@ -113,6 +119,53 @@ impl DecoyCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PatrolCfg {
+    pub enabled: bool,
+    pub interval_s: u64,
+}
+
+impl Default for PatrolCfg {
+    fn default() -> Self {
+        Self { enabled: true, interval_s: 900 }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyCfg {
+    /// Lệnh nhận mỗi sự kiện (một dòng JSON) qua stdin; chạy thẳng, không qua shell.
+    pub cmd: Vec<String>,
+    #[serde(default = "default_max_per_hour")]
+    pub max_per_hour: u32,
+}
+
+fn default_max_per_hour() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SshguardCfg {
+    pub max_failures: usize,
+    pub window_s: u64,
+    /// Chặn bằng nftables. Mặc định chỉ báo: chặn nhầm là tự khóa mình ngoài cửa.
+    pub block: bool,
+    pub ban_s: u64,
+    /// IP hay dải không bao giờ chặn, vd ["192.168.1.0/24"]. Máy mình (loopback) luôn được tha.
+    pub allow: Vec<String>,
+    /// Lệnh in log sshd liên tục, mỗi dòng một sự kiện.
+    pub source: Vec<String>,
+}
+
+impl Default for SshguardCfg {
+    fn default() -> Self {
+        let source = ["journalctl", "-f", "-n", "0", "-o", "cat", "-t", "sshd", "-t", "sshd-session"];
+        Self { max_failures: 5, window_s: 600, block: false, ban_s: 3600, allow: Vec::new(), source: source.map(String::from).to_vec() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BaselineCfg {
     pub model: PathBuf,
@@ -148,6 +201,18 @@ impl Config {
             if !honeytoken::KINDS.contains(&d.kind.as_str()) {
                 bail!("mồi loại '{}' không có; chọn một trong {:?}", d.kind, honeytoken::KINDS);
             }
+        }
+        if self.notify.as_ref().is_some_and(|n| n.cmd.is_empty()) {
+            bail!("[notify] cmd trống");
+        }
+        if let Some(g) = &self.sshguard {
+            if g.source.is_empty() || g.max_failures == 0 || g.window_s == 0 || g.ban_s == 0 {
+                bail!("[sshguard] source trống, hoặc max_failures/window_s/ban_s bằng 0");
+            }
+            crate::sshguard::Allow::parse(&g.allow)?;
+        }
+        if self.patrol.interval_s == 0 {
+            bail!("[patrol] interval_s phải lớn hơn 0");
         }
         for p in &self.secrets.protect {
             if p.paths.is_empty() {

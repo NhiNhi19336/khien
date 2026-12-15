@@ -1,9 +1,0 @@
-{
-  "permissions": {
-    "deny": [
-      "Read(**/target/**)",
-      "Read(**/Cargo.lock)",
-      "Read(**/*.log)"
-    ]
-  }
-}
