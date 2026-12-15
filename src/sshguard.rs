@@ -100,6 +100,11 @@ fn nft(script: &str) -> Result<()> {
     Ok(())
 }
 
+/// IP của chính máy này (gắn được socket vào): không bao giờ tự chặn mình.
+fn own(ip: IpAddr) -> bool {
+    std::net::UdpSocket::bind((ip, 0)).is_ok()
+}
+
 fn ban(ip: IpAddr, secs: u64) -> Result<()> {
     let set = if ip.is_ipv4() { "ban4" } else { "ban6" };
     nft(&format!("add element inet khien {set} {{ {ip} timeout {secs}s }}\n"))
@@ -128,7 +133,7 @@ pub fn run(cfg: &SshguardCfg, dry: bool, stop: &AtomicBool, mut on: impl FnMut(K
             let Ok(line) = line else { break };
             let Some(ip) = failed_ip(&line) else { continue };
             let Some(n) = counter.hit(ip, crate::journal::now(), cfg.window_s, cfg.max_failures) else { continue };
-            let blocked = block && !allow.contains(ip) && ban(ip, cfg.ban_s).map_err(|e| eprintln!("[sshguard] {e}")).is_ok();
+            let blocked = block && !allow.contains(ip) && !own(ip) && ban(ip, cfg.ban_s).map_err(|e| eprintln!("[sshguard] {e}")).is_ok();
             on(Knock { ip, failures: n, window_s: cfg.window_s, blocked });
         }
         done.store(true, Ordering::Relaxed);
@@ -179,6 +184,7 @@ mod tests {
         assert!(Allow::parse(&["0.0.0.0/0".into()]).unwrap().contains(ip("8.8.8.8")));
         assert!(Allow::parse(&["10.0.0.0/33".into()]).is_err());
         assert!(Allow::parse(&["abc".into()]).is_err());
+        assert!(own(ip("127.0.0.1")) && own(ip("0.0.0.0")) && !own(ip("203.0.113.9")));
     }
 
     #[test]
