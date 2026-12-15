@@ -43,6 +43,7 @@ const DEVTCP_LOCAL: &[u8] = &[
 
 const FAKEWEB_FLAG: &str = "__fakeweb";
 const UNPACK_FLAG: &str = "__unpack";
+const SLEEP_FLAG: &str = "__sleep";
 
 /// Phải gọi ở dòng đầu của MỌI nhị phân. Nếu tiến trình được sinh ra với cờ
 /// `__fakeweb`, nó chạy vai web server mẫu rồi thoát — không bao giờ rơi
@@ -57,6 +58,11 @@ pub fn intercept_subprocess() {
     if let Some(pos) = args.iter().position(|a| a == UNPACK_FLAG) {
         let secs = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(2);
         self_unpack(secs);
+    }
+    if let Some(pos) = args.iter().position(|a| a == SLEEP_FLAG) {
+        let secs = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(2);
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        std::process::exit(0);
     }
 }
 
@@ -205,10 +211,6 @@ pub fn write_file(t: Technique, lab: &Path) -> Result<PathBuf> {
 
 // ---------- lớp hành vi ----------
 
-fn sleep_bin() -> Result<&'static str> {
-    ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|p| Path::new(p).exists()).context("không tìm thấy sleep")
-}
-
 pub fn spawn(t: Technique, lab: &Path, secs: u64) -> Result<Child> {
     let secs_s = secs.to_string();
     let child = match t {
@@ -221,18 +223,20 @@ pub fn spawn(t: Technique, lab: &Path, secs: u64) -> Result<Child> {
         }
         Technique::TmpExec => {
             let dst = lab.join("sleeper");
-            fs::copy(sleep_bin()?, &dst)?;
+            // Chép chính mình (chạy với cờ __sleep), không chép /bin/sleep: bản
+            // sao đổi tên của coreutils dạng một nhị phân (uutils) từ chối chạy.
+            fs::copy(std::env::current_exe()?, &dst)?;
             fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
-            Command::new(&dst).arg(&secs_s).spawn()?
+            Command::new(&dst).args([SLEEP_FLAG, &secs_s]).spawn()?
         }
         _ => bail!("{t:?} không phải mẫu tiến trình"),
     };
     Ok(child)
 }
 
-/// Nạp `sleep` vào memfd rồi chạy từ đó: tiến trình không có file trên đĩa.
+/// Nạp mẫu vào memfd rồi chạy từ đó: tiến trình không có file trên đĩa.
 fn spawn_memfd(secs: &str) -> Result<Child> {
-    let bin = fs::read(sleep_bin()?)?;
+    let bin = fs::read(std::env::current_exe()?)?;
     let name = CString::new("ghost").expect("không có byte 0");
     let fd = unsafe { libc::memfd_create(name.as_ptr(), 0) };
     if fd < 0 {
@@ -248,7 +252,7 @@ fn spawn_memfd(secs: &str) -> Result<Child> {
     if unsafe { libc::fcntl(ro_fd, libc::F_SETFD, 0) } < 0 {
         return Err(std::io::Error::last_os_error()).context("fcntl");
     }
-    let child = Command::new(format!("/proc/self/fd/{ro_fd}")).arg(secs).spawn();
+    let child = Command::new(format!("/proc/self/fd/{ro_fd}")).args([SLEEP_FLAG, secs]).spawn();
     drop(ro);
     Ok(child?)
 }

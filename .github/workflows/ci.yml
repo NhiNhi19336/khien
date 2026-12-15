@@ -1,0 +1,31 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo test --release
+      - run: cargo test --release --lib trust
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+      - run: cargo build --release --bins
+      - run: target/release/khien-bench
+      - run: sudo -E env "PATH=$PATH" target/release/khien-redteam
+      - run: rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl --bin khien
+      - uses: actions/upload-artifact@v4
+        with:
+          name: khien-linux-x86_64
+          path: target/x86_64-unknown-linux-musl/release/khien
+  systemd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --bin khien
+      - run: sudo deploy/thu-systemd.sh

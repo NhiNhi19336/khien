@@ -9,14 +9,15 @@
 use crate::config::Config;
 use crate::rules::ShieldRule;
 use crate::shield::Shield;
-use crate::{baseline, execgate, secretguard, tripwire};
+use crate::journal::now as unix_s;
+use crate::{baseline, execgate, patrol, secretguard, sshguard, tripwire};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Chạy một worker, tự khởi động lại nếu nó trả lỗi, cho tới khi `stop`.
 fn supervise<F>(name: &str, stop: &Arc<AtomicBool>, worker: F)
@@ -41,10 +42,13 @@ where
     }
 }
 
-/// In một sự kiện. Chế độ JSON thêm tên lớp để bên đọc phân loại được.
+/// Ghi sự kiện vào sổ trực (kèm chuông báo) rồi in. Chế độ JSON thêm tên lớp
+/// để bên đọc phân loại được.
 fn emit<T: Serialize>(json: bool, layer: &str, ev: &T, text: impl FnOnce(&T)) {
+    let v = serde_json::to_value(ev).unwrap_or_default();
+    crate::journal::record(layer, &v);
     if json {
-        println!("{}", serde_json::json!({ "layer": layer, "event": ev }));
+        println!("{}", serde_json::json!({ "layer": layer, "event": v }));
     } else {
         text(ev);
     }
@@ -57,10 +61,6 @@ struct SelfEvent {
 
 fn self_event(json: bool, what: String) {
     emit(json, "khien", &SelfEvent { what }, |e| println!("[KHIEN] {}", e.what));
-}
-
-fn unix_s() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Đọc trạng thái lần chạy trước rồi ghi "đang chạy". Nếu lần trước không
@@ -102,6 +102,7 @@ pub fn run(cfg: Config, rules: Vec<ShieldRule>) -> ! {
     let json = cfg.json;
     install_signal_handler(stop.clone(), json);
     let dry = cfg.dry_run;
+    crate::journal::init(&cfg.state_dir, cfg.notify.clone());
     mark_running(&cfg.state_dir, json);
 
     let mut layers: Vec<String> = Vec::new();
@@ -139,12 +140,9 @@ pub fn run(cfg: Config, rules: Vec<ShieldRule>) -> ! {
                 let stats = execgate::GateStats { stop: stop.clone(), ..Default::default() };
                 execgate::run(&mount, rules.clone(), dry, &stats, |p, rule| {
                     if let Some(r) = rule {
-                        if json {
-                            let verdict = if r.action == crate::rules::Action::Kill && !dry { "CHẶN" } else { "BÁO" };
-                            println!("{}", serde_json::json!({"layer": "execgate", "event": {"verdict": verdict, "rule": r.name, "process": p}}));
-                        } else {
-                            execgate::print_decision(p, r, dry, false);
-                        }
+                        let verdict = if r.action == crate::rules::Action::Kill && !dry { "CHẶN" } else { "BÁO" };
+                        let ev = serde_json::json!({"verdict": verdict, "rule": r.name, "process": p});
+                        emit(json, "execgate", &ev, |_| execgate::print_decision(p, r, dry, false));
                     }
                 })
             }),
@@ -183,6 +181,32 @@ pub fn run(cfg: Config, rules: Vec<ShieldRule>) -> ! {
                     emit(json, "baseline", &a, |a| baseline::print_anomaly(a, false))
                 })
             }),
+        );
+    }
+
+    if cfg.patrol.enabled {
+        let (dir, every) = (cfg.state_dir.clone(), cfg.patrol.interval_s);
+        spawn(
+            "patrol".into(),
+            Box::new(move |stop| loop {
+                match patrol::check(&dir, true)? {
+                    None => self_event(json, "tuần tra: đã lập mốc, lần sau báo chỗ đổi".into()),
+                    Some(changes) => changes.iter().for_each(|c| emit(json, "patrol", c, patrol::print_change)),
+                }
+                for _ in 0..every {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }),
+        );
+    }
+
+    if let Some(g) = cfg.sshguard.clone() {
+        spawn(
+            "sshguard".into(),
+            Box::new(move |stop| sshguard::run(&g, dry, stop, |k| emit(json, "sshguard", &k, sshguard::print_knock))),
         );
     }
 

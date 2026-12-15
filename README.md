@@ -31,6 +31,9 @@ Không trưng dụng: không chiếm mã độc, không tự lan, không phản 
 root, hay `ssh-keygen` bị tiêm `LD_PRELOAD` — bị chặn ngay lúc mở, kèm pid và
 dòng lệnh của kẻ đọc. Có thêm mồi (khóa giả) ở chỗ kẻ trộm hay lục.
 
+Không muốn tự biên dịch: mỗi lần CI chạy có sẵn `khien-linux-x86_64` trong mục
+Artifacts, là nhị phân tĩnh chạy trên mọi Linux x86-64; bỏ bước build ở dưới.
+
 ```
 cargo build --release
 sudo install -m 0755 target/release/khien /usr/local/bin/khien
@@ -39,6 +42,10 @@ sudo install -m 0600 deploy/khien.toml /etc/khien/   # sửa "nguoidung" thành 
 sudo khien setup --config /etc/khien/khien.toml       # đặt mồi, kiểm tra đường dẫn
 sudo khien guard --config /etc/khien/khien.toml       # hoặc cài khien.service
 ```
+
+Chạy bằng root, khien từ chối nạp file điều khiển nó (cấu hình, luật, mô hình
+baseline, mốc tuần tra) nếu file hay thư mục cha không thuộc root hoặc người
+khác ghi được: ai sửa được file đó là tự cho phép mình. Cài như trên là đạt.
 
 Mẫu cấu hình để `dry_run = true` (chỉ báo). Chạy vài ngày, xem không có gì
 hợp lệ bị báo, rồi đổi thành `false` để chặn thật.
@@ -166,12 +173,34 @@ loại con trở lên (shell, make…) bị coi là đa dạng và bỏ qua ở 
 `--strict` tắt bước này. `--only nginx,backupd` chỉ xét các dịch vụ được kê, và
 với chúng mọi cặp mới đều báo. Chỉ báo, không chặn.
 
+### Gác cửa: tuần tra, canh SSH, chuông báo, sổ trực
+
+`guard` còn bốn việc của người gác, bật trong cấu hình (mẫu: `deploy/khien.toml`):
+
+- **Tuần tra** (mặc định bật, 15 phút một lần): chụp cổng đang nghe kèm chương
+  trình giữ cổng, file SUID, tài khoản, nhóm quản trị, khóa SSH, cron, unit
+  systemd, ld.so.preload, module kernel; báo chỗ mới, mất, đổi so với lần trước.
+  Chạy tay: `sudo khien patrol` (`--no-save` để chỉ xem).
+- **Canh SSH** (`[sshguard]`): IP sai mật khẩu quá N lần trong cửa sổ thì báo.
+  `block = true` và tắt `dry_run` thì chặn bằng nftables, tự gỡ sau `ban_s`
+  giây. Máy mình và dải trong `allow` không bao giờ bị chặn; không dựng được
+  bảng nft thì chỉ báo.
+- **Chuông báo** (`[notify]`): mỗi sự kiện là một dòng JSON đưa vào stdin của
+  lệnh bạn đặt (vd curl gửi Telegram), tối đa `max_per_hour` tin mỗi giờ.
+- **Sổ trực**: mọi sự kiện ghi vào `state_dir/events.jsonl` (chỉ root đọc).
+  `sudo khien report` tóm tắt 24 giờ qua.
+
+`patrol` và `report` có `--json` để công cụ khác đọc được. `khien mcp` mở
+máy chủ MCP chỉ đọc để trợ lý AI hỏi khien (vd `claude mcp add khien -- sudo
+khien mcp`): có `khien_report` và `khien_patrol`, không có công cụ chặn hay diệt.
+
 ## Chạy
 
 Cần Rust 1.75+. Biên dịch và chạy bộ chấm điểm:
 
 ```
 cargo test --release
+cargo clippy --release --all-targets -- -D warnings
 cargo run --release --bin khien-bench
 ```
 

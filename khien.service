@@ -7,9 +7,7 @@
 #   khien setup --config /etc/khien/khien.toml
 #   install -m 0644 khien.service /etc/systemd/system/ && systemctl enable --now khien
 # Xem sự kiện: journalctl -u khien -f
-#
-# Chưa chạy thử dưới systemd thật trong môi trường phát triển (không có
-# systemd); các dòng hardening dưới đây cần kiểm lại trên máy thật.
+# CI chạy thử file này dưới systemd thật: deploy/thu-systemd.sh.
 [Unit]
 Description=Khien - khien chong ma doc theo hanh vi
 After=local-fs.target
@@ -22,17 +20,22 @@ Restart=always
 RestartSec=1
 # Không cho systemd tự gỡ khi hết bộ nhớ: khien là thứ cuối cùng nên chết.
 OOMScoreAdjust=-900
-# fanotify, đọc /proc tiến trình khác, diệt tiến trình, đổi chủ mồi.
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH
+# fanotify, đọc /proc tiến trình khác, diệt tiến trình, đọc file mọi người,
+# chặn IP bằng nftables (sshguard).
+AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_KILL CAP_DAC_READ_SEARCH CAP_NET_ADMIN
 NoNewPrivileges=yes
 # Không gian mount riêng: an toàn vì cổng exec dấu theo hệ tập tin, không
 # theo mount (dấu theo mount sẽ không thấy exec ngoài không gian này).
 ProtectSystem=strict
 ProtectHome=read-only
-PrivateTmp=yes
-ReadWritePaths=/var/lib/khien
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# Không PrivateTmp: tuần tra phải thấy /tmp thật (file SUID lạ hay nằm ở đó).
+# StateDirectory tự tạo /var/lib/khien (0700) và là chỗ duy nhất ghi được.
+StateDirectory=khien
+StateDirectoryMode=0700
+# AF_INET/AF_INET6 cho lệnh chuông báo (vd curl gửi Telegram); khien tự nó
+# không mở cổng mạng nào khi chạy guard.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallFilter=@system-service fanotify_init fanotify_mark name_to_handle_at open_by_handle_at
 MemoryMax=256M
 
